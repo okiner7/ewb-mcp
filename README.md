@@ -4,17 +4,17 @@ Native `.ewb` file codec, Wine Virtual Desktop launcher (for Hyprland/Wayland), 
 
 > **Note:** Proprietary Electronics Workbench 5.12 binaries (`WEWB32.EXE`, DLLs, models) and Wine prefixes are **not** included in this repository. Point `EWB_DIR` to your local `EWB512` folder.
 
-## Stage 1 Status (Completed)
+## Stage 1 & Stage 2 Status (Completed)
 
-- **Native `.ewb` codec (`ewb_mcp.codec` / `ewb-codec`)**:
-  - Full encode & decode for all three `WEWB32.EXE` encryption modes:
-    - `EncryptionType: 0` — raw uncompressed plaintext
-    - `EncryptionType: 1` — 32-byte block reverse + rolling 32-bit XOR cipher (`A`..`P` nibbles)
-    - `EncryptionType: 2` — 1024-byte chunks compressed with PKWARE DCL (`implode`/`explode`), 5+3-bit ASCII packing, `$` chunk delimiters, `!` EOF, and XOR-aggregated CRC-32 footer
-  - Verified against all 102 sample `.ewb` files shipped with EWB 5.12 (100% CRC match).
-- **Hyprland-friendly Wine Virtual Desktop launcher (`ewb_mcp.wine_launcher` / `ewb-launch`)**:
-  - Dedicated isolated Wine prefix (`~/.local/share/ewb-mcp/wineprefix`) with `win98` compatibility, `EWBFNT.FON` installed, `mfc42`/`msvcrt` DLL overrides, and Wine Virtual Desktop (`EWB512`, `1280x960`) so Hyprland stops tiling/scattering EWB's floating toolbars and instrument windows.
-  - Supports `visible` and `headless` (`xvfb-run`) modes + `doctor` diagnostics.
+- **Stage 1 — Native `.ewb` codec & Wine Virtual Desktop launcher:**
+  - `ewb_mcp.codec` (`ewb-codec`): full encode/decode for `EncryptionType 0/1/2` (plaintext, rolling XOR, PKWARE DCL + XOR-CRC32), verified on all 102 EWB 5.12 sample files.
+  - `ewb_mcp.wine_launcher` (`ewb-launch`): dedicated Wine prefix (`~/.local/share/ewb-mcp/wineprefix`) with `win98`, `EWBFNT.FON`, `mfc42`/`msvcrt` overrides, `visible` + `headless` (`xvfb-run`) modes, `doctor` diagnostics, and Wine Virtual Desktop (`EWB512`) so Hyprland keeps all floating toolbars & instruments inside one clean window.
+- **Stage 2 — Circuit Tree, Catalog, Stateful Builder, SPICE Bridge & SVG Preview:**
+  - `ewb_mcp.ewb_tree`: lossless parser & serializer for decoded `.ewb` AST trees (102/102 EWB512 round-trip verified).
+  - `ewb_mcp.catalog`: built-in `Comp` (`PartNum 0..39`), virtual `Instrument` (`PartNum 2..8`), `ExtComp` (`DIGITAL:*`, `ANALOG:*`, `CHIP:*`), SI engineering value parser, plus `MODELS/` (171 `.LIB` files) and `CIRCUITS/` indexers.
+  - `ewb_mcp.session`: stateful step-by-step workbench API (`create_session`, `open_circuit`, `add_component`, `add_instrument`, `configure_instrument`, `set_value`, `move_component`, `remove_element`, `connect_pins`, `disconnect_pins`, `validate`, `save`).
+  - `ewb_mcp.spice`: bidirectional SPICE3/ngspice `.cir` export & import with automatic model lookup from `MODELS/`.
+  - `ewb_mcp.renderer`: instant zero-dependency SVG schematic preview renderer (with optional PNG export).
 
 ## Quick Start
 
@@ -58,6 +58,6 @@ windowrulev2 = center, class:^(explorer\.exe)$, title:^(EWB512 - Wine desktop)$
 ## Roadmap
 
 - **Stage 1 (done):** `.ewb` format reverse-engineering & codec + Wine Virtual Desktop launcher.
-- **Stage 2 (next):** `.ewb` AST/circuit builder, component/instrument/model registry (`MODELS/`), SPICE `.cir` bridge, stateful workbench sessions, SVG/PNG preview renderer.
-- **Stage 3:** `ngspice` DC/AC/Transient/Bode runner + live Wine EWB GUI controller & screenshots.
+- **Stage 2 (done):** `.ewb` AST parser/serializer, component/instrument/model catalog (`MODELS/`), stateful workbench sessions, SPICE `.cir` bridge, and SVG preview renderer.
+- **Stage 3 (next):** `ngspice` DC/AC/Transient/Bode runner + live Wine EWB GUI controller & screenshots.
 - **Stage 4:** FastMCP server (`stdio` + `--http`) and Antigravity / Claude Desktop / Cursor integration.
