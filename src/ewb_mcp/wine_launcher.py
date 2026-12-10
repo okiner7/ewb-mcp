@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import json
 import os
 import pathlib
 import shutil
@@ -199,6 +200,102 @@ def ensure_prefix(cfg: WineConfig, force: bool = False) -> pathlib.Path:
     return cfg.wineprefix
 
 
+WINDOWS_FONTS_REG_PATH = r"Software\Microsoft\Windows NT\CurrentVersion\Fonts"
+WINDOWS_APPCOMPAT_REG_PATH = r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers"
+WINDOWS_APPCOMPAT_FLAGS = "~ HIGHDPIAWARE"
+
+
+def setup_windows(cfg: WineConfig, force: bool = False) -> dict[str, object]:
+    """Configure EWB 5.12 on Windows 10/11 without administrator privileges.
+
+    1. Installs `EWBFNT.FON` into `%LOCALAPPDATA%\\Microsoft\\Windows\\Fonts` and registers it in
+       `HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts`.
+    2. Sets `~ HIGHDPIAWARE` in `HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers`
+       for `WEWB32.EXE` so schematics and instruments render sharply on 125%/150%/200% displays.
+    """
+    import winreg  # type: ignore[import-not-found]
+
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        user_fonts_dir = pathlib.Path(local_app_data) / "Microsoft" / "Windows" / "Fonts"
+    else:
+        user_fonts_dir = pathlib.Path.home() / "AppData" / "Local" / "Microsoft" / "Windows" / "Fonts"
+
+    font_installed = False
+    dest_font: pathlib.Path | None = None
+    if cfg.font_file.exists():
+        user_fonts_dir.mkdir(parents=True, exist_ok=True)
+        dest_font = user_fonts_dir / "EWBFNT.FON"
+        if force or not dest_font.exists():
+            shutil.copy2(cfg.font_file, dest_font)
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, WINDOWS_FONTS_REG_PATH) as key:
+            winreg.SetValueEx(key, "Electronics Workbench Font", 0, winreg.REG_SZ, str(dest_font))
+        try:
+            import ctypes
+
+            if hasattr(ctypes, "windll"):
+                ctypes.windll.gdi32.AddFontResourceW(str(dest_font))
+        except Exception:
+            pass
+        font_installed = True
+
+    wewb_resolved = str(cfg.wewb_exe.expanduser().resolve())
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, WINDOWS_APPCOMPAT_REG_PATH) as key:
+        winreg.SetValueEx(key, wewb_resolved, 0, winreg.REG_SZ, WINDOWS_APPCOMPAT_FLAGS)
+
+    return {
+        "platform": "windows",
+        "font_installed": font_installed,
+        "font_path": str(dest_font) if dest_font else None,
+        "appcompat_key": f"HKCU\\{WINDOWS_APPCOMPAT_REG_PATH}",
+        "appcompat_value": WINDOWS_APPCOMPAT_FLAGS,
+        "wewb_exe": wewb_resolved,
+    }
+
+
+def build_mcp_config(cfg: WineConfig, *, server_name: str = "ewb-mcp") -> dict[str, object]:
+    """Generate a ready-to-paste `mcpServers` JSON snippet for Antigravity, Claude Desktop, or Cursor."""
+    # Do NOT `.resolve()` sys.executable: inside a venv it symlinks to /usr/bin/python3,
+    # whereas `.venv/bin/ewb-mcp` (or `.venv/Scripts/ewb-mcp.exe`) sits next to the venv symlink.
+    exe_path = pathlib.Path(sys.executable)
+    exe_dir = exe_path.parent
+    candidate_names = ("ewb-mcp.exe", "ewb-mcp") if is_windows() else ("ewb-mcp",)
+
+    command: str | None = None
+    args: list[str] = []
+    for name in candidate_names:
+        cand = exe_dir / name
+        if cand.exists():
+            command = str(cand)
+            break
+    if command is None:
+        found = shutil.which("ewb-mcp")
+        if found:
+            command = found
+    if command is None:
+        command = str(exe_path)
+        args = ["-m", "ewb_mcp.server"]
+
+    env: dict[str, str] = {
+        "EWB_DIR": str(cfg.ewb_dir.expanduser().resolve()),
+    }
+    if not is_windows():
+        env["EWB_WINEPREFIX"] = str(cfg.wineprefix.expanduser().resolve())
+    ngspice = find_ngspice()
+    if ngspice and shutil.which("ngspice") is None and shutil.which("ngspice_con") is None:
+        env["NGSPICE_BIN"] = ngspice
+
+    return {
+        "mcpServers": {
+            server_name: {
+                "command": command,
+                "args": args,
+                "env": env,
+            }
+        }
+    }
+
+
 def linux_to_wine_path(path: pathlib.Path, cfg: WineConfig) -> str:
     """Convert an absolute Linux path to a Windows path inside the Wine prefix."""
     resolved = path.expanduser().resolve()
@@ -312,6 +409,23 @@ def run_doctor(cfg: WineConfig) -> dict[str, object]:
         checks.append(
             ("Win32 GUI API (user32/gdi32)", has_win32, "Native Windows GUI control ready" if has_win32 else "Unavailable")
         )
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        user_font = (
+            pathlib.Path(local_app_data) / "Microsoft" / "Windows" / "Fonts" / "EWBFNT.FON"
+            if local_app_data
+            else pathlib.Path.home() / "AppData" / "Local" / "Microsoft" / "Windows" / "Fonts" / "EWBFNT.FON"
+        )
+        sys_font = pathlib.Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "EWBFNT.FON"
+        font_installed = user_font.exists() or sys_font.exists()
+        checks.append(
+            (
+                "EWBFNT.FON installed",
+                font_installed,
+                str(user_font if user_font.exists() else sys_font)
+                if font_installed
+                else "Not installed yet -> run `ewb-launch setup` (no admin required)",
+            )
+        )
         checks.append(
             (
                 "ngspice (optional, nonlinear/transient)",
@@ -385,15 +499,18 @@ def main(argv: list[str] | None = None) -> int:
     cfg = WineConfig.from_env()
     parser = argparse.ArgumentParser(
         prog="ewb-launch",
-        description="Manage isolated Wine Virtual Desktop prefix and launch EWB 5.12 cleanly on Hyprland.",
+        description="Configure and launch Electronics Workbench 5.12 (native Windows 10/11 or Linux Wine Virtual Desktop).",
     )
     parser.add_argument("--ewb-dir", type=pathlib.Path, default=cfg.ewb_dir)
     parser.add_argument("--prefix", type=pathlib.Path, default=cfg.wineprefix)
-    parser.add_argument("--resolution", default=cfg.resolution, help="Virtual desktop WxH (default 1280x960)")
+    parser.add_argument("--resolution", default=cfg.resolution, help="Window/virtual desktop WxH (default 1280x960)")
 
     sub = parser.add_subparsers(dest="cmd")
 
-    p_setup = sub.add_parser("setup", help="Initialize/reapply dedicated Wine Virtual Desktop prefix")
+    p_setup = sub.add_parser(
+        "setup",
+        help="Configure EWB 5.12 (Windows: install EWBFNT.FON + HIGHDPIAWARE no-admin; Linux: init Wine prefix)",
+    )
     p_setup.add_argument("--force", action="store_true", help="Re-apply registry and font settings")
 
     p_open = sub.add_parser("open", help="Launch EWB 5.12 (optionally opening a .ewb circuit)")
@@ -401,22 +518,45 @@ def main(argv: list[str] | None = None) -> int:
     p_open.add_argument("--mode", choices=("visible", "headless"), default="visible")
     p_open.add_argument("--wait", action="store_true", help="Wait for EWB process to exit")
 
-    sub.add_parser("doctor", help="Check Wine, EWB512, prefix, ngspice, xvfb-run, and Hyprland tools")
+    sub.add_parser("doctor", help="Check EWB512, Pillow, ngspice, and platform GUI dependencies")
+
+    p_cfg = sub.add_parser(
+        "mcp-config",
+        help="Print ready-to-paste MCP server JSON config for Antigravity, Claude Desktop, or Cursor",
+    )
+    p_cfg.add_argument("--name", default="ewb-mcp", help="MCP server key name (default: ewb-mcp)")
 
     args = parser.parse_args(argv)
     cfg = WineConfig(ewb_dir=args.ewb_dir, wineprefix=args.prefix, resolution=args.resolution)
 
     cmd = args.cmd or "open"
     if cmd == "setup":
-        prefix = ensure_prefix(cfg, force=getattr(args, "force", False))
+        force = getattr(args, "force", False)
+        if is_windows():
+            res = setup_windows(cfg, force=force)
+            font_msg = res["font_path"] if res["font_installed"] else "EWBFNT.FON not found in EWB_DIR"
+            print(f"Windows EWB 5.12 setup complete (no admin required):")
+            print(f"  Font:      {font_msg}")
+            print(f"  High-DPI:  {res['wewb_exe']} -> {res['appcompat_value']}")
+            return 0
+        prefix = ensure_prefix(cfg, force=force)
         print(f"Wine Virtual Desktop prefix ready: {prefix} ({cfg.desktop_name}, {cfg.resolution}, {cfg.win_version})")
+        return 0
+
+    if cmd == "mcp-config":
+        snippet = build_mcp_config(cfg, server_name=getattr(args, "name", "ewb-mcp"))
+        print(json.dumps(snippet, indent=2))
         return 0
 
     if cmd == "doctor":
         report = run_doctor(cfg)
+        print(f"PLATFORM:   {report['platform']}")
         print(f"EWB_DIR:    {report['ewb_dir']}")
-        print(f"WINEPREFIX: {report['wineprefix']}")
-        print(f"DESKTOP:    {cfg.desktop_name} ({report['resolution']})")
+        if report["wineprefix"]:
+            print(f"WINEPREFIX: {report['wineprefix']}")
+            print(f"DESKTOP:    {cfg.desktop_name} ({report['resolution']})")
+        else:
+            print(f"RESOLUTION: {report['resolution']}")
         print("-" * 64)
         for item in report["checks"]:  # type: ignore[union-attr]
             mark = "OK  " if item["ok"] else "WARN"

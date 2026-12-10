@@ -937,16 +937,19 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
         """Open a circuit with a floating instrument window (e.g. 'oscilloscope', 'bode_plotter', 'multimeter', 'function_generator'), optionally run live EWB simulation, and capture a tightly cropped PNG (crop='instrument' or 'circuit'). Pass return_image=True for inline MCP ImageContent."""
         hint_xy: tuple[int, int] | None = None
         target_ewb: pathlib.Path | None = None
+        resolved_inst_name: str | None = instrument
 
         if session_id:
             sess = rt.sessions.get(session_id)
             if instrument:
                 win_info = sess.open_instrument_window(instrument, expanded=expanded)
                 hint_xy = (int(win_info["x"]), int(win_info["y"]))
+                resolved_inst_name = str(win_info.get("instrument", instrument))
             else:
                 open_wins = [st for st in sess.instrument_windows.values() if st.visible]
                 if open_wins:
                     hint_xy = (int(open_wins[0].x), int(open_wins[0].y))
+                    resolved_inst_name = open_wins[0].instrument_type
             tmp_ewb = rt.default_artifact(f"inst_{sess.name}_{sess.session_id}", "ewb")
             target_ewb = sess.save(tmp_ewb, encryption_type=2, models_catalog=rt.models)
         elif circuit_path:
@@ -974,6 +977,7 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
                 padding=padding,
                 border=border,
                 instrument_hint_xy=hint_xy,
+                instrument_name=resolved_inst_name,
             )
             payload = {
                 "path": str(written),
@@ -1000,7 +1004,7 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
 
     @mcp.tool()
     def stop_ewb() -> dict[str, Any]:
-        """Stop the live EWB 5.12 Wine instance inside the isolated prefix."""
+        """Stop the live EWB 5.12 instance cleanly (dismissing Win32 modal dialogs on Windows, or stopping the Wine prefix on Linux)."""
         return rt.gui.stop_ewb()
 
     return mcp, rt

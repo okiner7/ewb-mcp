@@ -58,12 +58,17 @@ Cross-platform **MCP server**, native `.ewb` codec, SPICE/MNA circuit simulator,
    ```powershell
    $env:EWB_DIR = "C:\EWB512"
    ```
-4. **(Optional, recommended) Install `ngspice`** for nonlinear & transient simulations:
+4. **Run one-shot Windows setup (no admin required)** — installs `EWBFNT.FON` into `%LOCALAPPDATA%\Microsoft\Windows\Fonts` and enables `~ HIGHDPIAWARE` for `WEWB32.EXE` so schematics & instruments stay crisp on 125%/150%/200% displays:
+   ```powershell
+   .\.venv\Scripts\ewb-launch.exe setup
+   ```
+5. **(Optional, recommended) Install `ngspice`** for nonlinear & transient simulations:
    - Download the latest `ngspice-*-64.zip` from SourceForge and extract to `C:\Spice64` (or `C:\Program Files\ngspice`).
    - `ewb-mcp` auto-detects `C:\Spice64\bin\ngspice_con.exe` and `C:\Program Files\ngspice\bin\ngspice_con.exe`, or you can add `bin\` to `PATH` / set `NGSPICE_BIN`.
-5. **Verify setup:**
+6. **Verify setup & generate ready-to-paste MCP client JSON:**
    ```powershell
    .\.venv\Scripts\ewb-mcp.exe doctor
+   .\.venv\Scripts\ewb-launch.exe mcp-config
    ```
 
 ### Arch Linux
@@ -160,6 +165,12 @@ ewb-mcp --http --host 127.0.0.1 --port 8765
 ```bash
 # Check environment readiness on Windows or Linux
 ewb-mcp doctor
+
+# One-shot setup (Windows: per-user EWBFNT.FON + HIGHDPIAWARE; Linux: isolated Wine prefix)
+ewb-launch setup
+
+# Print ready-to-paste MCP config JSON for Antigravity / Claude Desktop / Cursor
+ewb-launch mcp-config
 
 # Launch EWB 5.12 directly (native on Windows, Wine Virtual Desktop on Linux)
 ewb-launch open path/to/circuit.ewb

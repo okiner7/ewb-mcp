@@ -274,6 +274,7 @@ def _crop_with_pillow(
     border: int,
     instrument_hint_xy: tuple[int, int] | None,
     osc_settings: dict[str, Any] | None = None,
+    client_area: bool = False,
 ) -> pathlib.Path:
     from PIL import Image, ImageChops, ImageOps  # type: ignore[import-untyped]
 
@@ -311,11 +312,19 @@ def _crop_with_pillow(
         cropped.save(str(png_path), format="PNG")
         return png_path
 
-    # Strip EWB 5.12 UI chrome (menus, 2 toolbars, blue MDI titlebar, scrollbars, status bar)
-    left_m = 8
-    top_m = 118
-    right_m = 84
-    bot_m = 84
+    # Strip EWB 5.12 UI chrome (menus, 2 toolbars, blue MDI titlebar, scrollbars, status bar).
+    # When `client_area=True` (Windows PrintWindow cropped to GetClientRect), Win10/11's titlebar,
+    # Win32 menu bar, and 7px DWM drop-shadow borders are already stripped cleanly at any DPI.
+    if client_area:
+        left_m = 4
+        top_m = 78
+        right_m = 78
+        bot_m = 74
+    else:
+        left_m = 8
+        top_m = 118
+        right_m = 84
+        bot_m = 84
     if boxes:
         max_y1 = max(b[3] for b in boxes)
         max_x1 = max(b[2] for b in boxes)
@@ -360,6 +369,7 @@ def crop_ewb_screenshot(
     border: int = 1,
     instrument_hint_xy: tuple[int, int] | None = None,
     osc_settings: dict[str, Any] | None = None,
+    client_area: bool = False,
 ) -> pathlib.Path:
     """Strip EWB 5.12 UI chrome (menus, toolbars, scrollbars, status bar) and crop cleanly.
 
@@ -383,6 +393,7 @@ def crop_ewb_screenshot(
             border=border,
             instrument_hint_xy=instrument_hint_xy,
             osc_settings=osc_settings,
+            client_area=client_area,
         )
     except ImportError:
         pass
@@ -667,7 +678,8 @@ class EWBGuiController:
                 win = self._win32_window()
             except Exception:
                 pass
-            win32_gui.close_window(win["hwnd"] if win else None, self._ewb_proc)
+            pid = win["pid"] if win else (self._ewb_proc.pid if self._ewb_proc is not None else None)
+            win32_gui.close_window(win["hwnd"] if win else None, self._ewb_proc, pid=pid)
             self._ewb_proc = None
             loc_file = self.cfg.ewb_dir / "ewb1.loc"
             if loc_file.exists():
@@ -883,9 +895,14 @@ class EWBGuiController:
         return {"clicked": True, "x": int(x), "y": int(y), "display": self._headless_display}
 
     def toggle_simulation(self) -> dict[str, Any]:
-        """Toggle EWB 5.12's Activate/Stop power switch (Win32 on Windows, XTest click on Xvfb, Ctrl+G on Hyprland)."""
+        """Toggle EWB 5.12's Activate/Stop power switch (focus-free Win32 SimSwitch/WM_COMMAND on Windows, XTest on Xvfb, Ctrl+G on Hyprland)."""
         if is_windows():
-            return self.send_shortcut("CTRL", "G")
+            from ewb_mcp import win32_gui
+
+            win = self._win32_window()
+            if not win:
+                raise EWBGuiError("EWB 5.12 window not found on Windows. Launch EWB first via `open_in_ewb`.")
+            return win32_gui.toggle_simulation_window(win["hwnd"])
         if self._mode == "headless" and self._headless_display:
             w, _h = self._resolution_wh()
             if _click_xtest(self._headless_display, w - 30, 36):
@@ -893,9 +910,14 @@ class EWBGuiController:
         return self.send_shortcut("CTRL", "G")
 
     def pause_simulation(self) -> dict[str, Any]:
-        """Pause or resume EWB 5.12 simulation (F9 on Windows/Hyprland, Pause button click on Xvfb)."""
+        """Pause or resume EWB 5.12 simulation (focus-free WM_COMMAND 525 on Windows, Pause click on Xvfb, F9 on Hyprland)."""
         if is_windows():
-            return self.send_shortcut("", "F9")
+            from ewb_mcp import win32_gui
+
+            win = self._win32_window()
+            if not win:
+                raise EWBGuiError("EWB 5.12 window not found on Windows. Launch EWB first via `open_in_ewb`.")
+            return win32_gui.pause_simulation_window(win["hwnd"])
         if self._mode == "headless" and self._headless_display:
             w, _h = self._resolution_wh()
             if _click_xtest(self._headless_display, w - 32, 74):
@@ -925,6 +947,7 @@ class EWBGuiController:
         padding: int = 20,
         border: int = 1,
         instrument_hint_xy: tuple[int, int] | None = None,
+        instrument_name: str | None = None,
         osc_settings: dict[str, Any] | None = None,
     ) -> pathlib.Path:
         """Capture a PNG screenshot of EWB 5.12 (crop: 'circuit', 'canvas', 'instrument', or 'full')."""
@@ -938,7 +961,34 @@ class EWBGuiController:
             win = self._win32_window()
             if not win:
                 raise EWBGuiError("EWB 5.12 window not found on Windows. Launch EWB first via `open_in_ewb`.")
-            win32_gui.capture_window_png(win["hwnd"], out)
+
+            if crop == "instrument":
+                direct = win32_gui.capture_instrument_png(
+                    win["hwnd"],
+                    win.get("pid"),
+                    out,
+                    instrument_type=instrument_name,
+                    padding=padding,
+                    border=border,
+                )
+                if direct is not None:
+                    return direct
+                # Fallback: capture full EWB frame and run Pillow dialog detector
+                win32_gui.capture_window_png(win["hwnd"], out, client_only=False)
+                return crop_ewb_screenshot(
+                    out,
+                    crop="instrument",
+                    padding=padding,
+                    border=border,
+                    instrument_hint_xy=instrument_hint_xy,
+                    osc_settings=resolved_osc,
+                )
+
+            if crop == "full":
+                return win32_gui.capture_window_png(win["hwnd"], out, client_only=False, trim_dwm=True)
+
+            # crop == "circuit" or "canvas": strip Win10/11 titlebar + menu bar + DWM borders via GetClientRect
+            win32_gui.capture_window_png(win["hwnd"], out, client_only=True)
             return crop_ewb_screenshot(
                 out,
                 crop=crop,
@@ -946,6 +996,7 @@ class EWBGuiController:
                 border=border,
                 instrument_hint_xy=instrument_hint_xy,
                 osc_settings=resolved_osc,
+                client_area=True,
             )
 
         if self._mode == "headless":
