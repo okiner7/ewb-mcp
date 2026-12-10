@@ -70,13 +70,13 @@ class UnitScale:
         return f"{value:g}{base_symbol}"
 
 
-# Verified directly against EWB 5.12 sample files (3sta_amp, 3stg_amp, choke, 60notch, 7805, toe1).
+# Verified directly against EWB 5.12 sample files (3sta_amp, 3stg_amp, choke, 60notch, 2M-OSCIL, 7805, toe1).
 OHM_SCALE = UnitScale(((0, "", 1.0), (1, "k", 1e3), (2, "M", 1e6), (3, "m", 1e-3)))
 VOLT_SCALE = UnitScale(((0, "u", 1e-6), (1, "m", 1e-3), (2, "", 1.0), (3, "k", 1e3)))
 AMP_SCALE = UnitScale(((0, "u", 1e-6), (1, "m", 1e-3), (2, "", 1.0), (3, "k", 1e3)))
 FREQ_SCALE = UnitScale(((0, "", 1.0), (1, "k", 1e3), (2, "M", 1e6), (3, "G", 1e9)))
 FARAD_SCALE = UnitScale(((0, "p", 1e-12), (1, "n", 1e-9), (2, "u", 1e-6), (3, "m", 1e-3), (4, "", 1.0)))
-HENRY_SCALE = UnitScale(((0, "n", 1e-9), (1, "u", 1e-6), (2, "m", 1e-3), (3, "", 1.0)))
+HENRY_SCALE = UnitScale(((0, "u", 1e-6), (1, "m", 1e-3), (2, "", 1.0)))
 
 _SI_PREFIXES: dict[str, float] = {
     "f": 1e-15,
@@ -292,7 +292,7 @@ COMPONENT_SPECS: tuple[ComponentSpec, ...] = (
         ref_prefix="L",
         pins=(PinSpec(0, "1", -30, 0), PinSpec(1, "2", 30, 0)),
         default_values=(1.0, 0.0, 0.0),
-        default_units=(2, 0, 0),
+        default_units=(1, 0, 0),
         spice_prefix="L",
         unit_scale=HENRY_SCALE,
         unit_symbol="H",

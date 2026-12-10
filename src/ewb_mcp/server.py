@@ -29,9 +29,10 @@ from ewb_mcp.catalog import (
     list_example_circuits as _list_example_circuits,
 )
 from ewb_mcp.codec import EncryptionType, decode_ewb_file
-from ewb_mcp.gui_controller import EWBGuiController
+from ewb_mcp.gui_controller import CropMode, EWBGuiController
 from ewb_mcp.plotter import plot_bode, plot_waveform
 from ewb_mcp.renderer import render_preview as _render_preview
+from ewb_mcp.router import RouteStyle
 from ewb_mcp.session import SessionManager, load_session_from_ewb
 from ewb_mcp.simulator import (
     EngineChoice,
@@ -166,9 +167,21 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
         name: str = "untitled",
         description: str = "",
         session_id: str | None = None,
+        zoom: int = 100,
+        show_values: bool = True,
+        show_labels: bool = False,
+        show_models: bool = True,
     ) -> dict[str, Any]:
-        """Create a new blank in-memory EWB circuit workbench session."""
-        sess = rt.sessions.create_session(name=name, description=description, session_id=session_id)
+        """Create a new blank in-memory EWB circuit workbench session (default: 100% zoom, values & models shown)."""
+        sess = rt.sessions.create_session(
+            name=name,
+            description=description,
+            session_id=session_id,
+            zoom=zoom,
+            show_values=show_values,
+            show_labels=show_labels,
+            show_models=show_models,
+        )
         return sess.to_summary()
 
     @mcp.tool()
@@ -291,14 +304,18 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
         to_ref: str,
         to_pin: int | str,
         color: int = 0,
+        route: RouteStyle = "auto",
+        waypoints: list[list[int]] | None = None,
     ) -> dict[str, Any]:
-        """Connect two pins by pin name or index (e.g. 'V1','+' -> 'R1','1' or 'R1','2' -> 'Scope1','A')."""
+        """Connect two pins by pin name or index with smart orthogonal routing ('auto','hv','vh','left','right','top','bottom') or explicit waypoints."""
         w = rt.sessions.get(session_id).connect_pins(
             from_ref=from_ref,
             from_pin=from_pin,
             to_ref=to_ref,
             to_pin=to_pin,
             color=color,
+            route=route,
+            waypoints=waypoints,
         )
         return w.to_summary()
 
@@ -330,11 +347,13 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
         session_id: str,
         output_path: str,
         encryption_type: EncryptionType = 2,
+        auto_center: bool = True,
     ) -> dict[str, Any]:
         """Save the current session to a native EWB 5.12 `.ewb` file (EncryptionType 0=plain, 1=XOR, 2=PKWARE DCL)."""
         out = rt.sessions.get(session_id).save(
             pathlib.Path(output_path).expanduser(),
             encryption_type=encryption_type,
+            auto_center=auto_center,
         )
         return {
             "path": str(out),
@@ -522,25 +541,35 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
         mode: WindowMode = "visible",
         settle_s: float = 1.5,
         screenshot_path: str | None = None,
+        crop: CropMode = "circuit",
     ) -> dict[str, Any]:
-        """Open a circuit in live EWB 5.12, toggle simulation (Ctrl+G), and optionally capture a screenshot."""
+        """Open a circuit in live EWB 5.12, toggle simulation (Ctrl+G), and optionally capture a cropped screenshot."""
         target = _resolve_circuit_for_gui(circuit_path, session_id)
         shot = pathlib.Path(screenshot_path).expanduser() if screenshot_path else None
-        return rt.gui.run_in_ewb(target, mode=mode, settle_s=settle_s, screenshot_path=shot)
+        return rt.gui.run_in_ewb(target, mode=mode, settle_s=settle_s, screenshot_path=shot, crop=crop)
 
     @mcp.tool()
     def screenshot_ewb(
         output_path: str | None = None,
         focus_if_hidden: bool = False,
+        crop: CropMode = "circuit",
+        padding: int = 20,
+        border: int = 1,
     ) -> dict[str, Any]:
-        """Capture a PNG screenshot of the live EWB 5.12 Virtual Desktop window."""
+        """Capture a PNG screenshot of live EWB 5.12 (crop='circuit' strips UI & trims cleanly; 'canvas' or 'full' also supported)."""
         target = (
             pathlib.Path(output_path).expanduser()
             if output_path
             else rt.default_artifact("ewb_screenshot", "png")
         )
-        written = rt.gui.screenshot_ewb(target, focus_if_hidden=focus_if_hidden)
-        return {"path": str(written), "size_bytes": written.stat().st_size}
+        written = rt.gui.screenshot_ewb(
+            target,
+            focus_if_hidden=focus_if_hidden,
+            crop=crop,
+            padding=padding,
+            border=border,
+        )
+        return {"path": str(written), "size_bytes": written.stat().st_size, "crop": crop}
 
     @mcp.tool()
     def send_ewb_shortcut(mods: str, key: str) -> dict[str, Any]:

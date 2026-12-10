@@ -16,7 +16,7 @@ import pathlib
 import shutil
 import subprocess
 import time
-from typing import Any
+from typing import Any, Literal
 
 from ewb_mcp.wine_launcher import (
     WineConfig,
@@ -24,6 +24,86 @@ from ewb_mcp.wine_launcher import (
     ensure_prefix,
     linux_to_wine_path,
 )
+
+CropMode = Literal["circuit", "canvas", "full"]
+
+
+def crop_ewb_screenshot(
+    png_path: pathlib.Path,
+    *,
+    crop: CropMode = "circuit",
+    padding: int = 20,
+    border: int = 1,
+) -> pathlib.Path:
+    """Strip EWB 5.12 UI chrome (menus, toolbars, scrollbars, status bar) and optionally tight-crop the circuit.
+
+    Modes:
+      - "full":    keep full EWB 5.12 window untouched (including UI & popup instrument windows).
+      - "canvas":  strip menus, toolbars, blue title bar, scrollbars, and status bar.
+      - "circuit": strip UI chrome, auto-trim white margins around the drawn schematic,
+                   add clean white padding and optional 1px dark frame.
+    """
+    if crop == "full":
+        return png_path
+
+    magick = shutil.which("magick") or shutil.which("convert")
+    if not magick:
+        return png_path
+
+    # Query pixel dimensions W H
+    id_cmd = [magick, "identify", "-format", "%w %h", str(png_path)] if magick.endswith("magick") else ["identify", "-format", "%w %h", str(png_path)]
+    proc = subprocess.run(id_cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0 or len(proc.stdout.strip().split()) != 2:
+        return png_path
+    w, h = map(int, proc.stdout.strip().split())
+
+    # EWB 5.12 Win98 Virtual Desktop layout chrome margins (verified on 1280x960):
+    #   top ~118px (menu + 2 toolbars + blue MDI circuit title bar)
+    #   bottom ~84px (horizontal scrollbar + status bar + Wine taskbar)
+    #   right ~84px (vertical scrollbar + dark gray MDI right border)
+    #   left ~8px
+    left_m = 8
+    top_m = 118
+    right_m = 84
+    bot_m = 84
+    cw = max(100, w - left_m - right_m)
+    ch = max(100, h - top_m - bot_m)
+    if w < 300 or h < 300:
+        return png_path
+
+    tmp_canvas = png_path.with_suffix(".canvas.png")
+    try:
+        subprocess.run(
+            [magick, str(png_path), "-crop", f"{cw}x{ch}+{left_m}+{top_m}", "+repage", str(tmp_canvas)],
+            check=True,
+            capture_output=True,
+        )
+        if crop == "canvas":
+            tmp_canvas.replace(png_path)
+            return png_path
+
+        # crop == "circuit": tight-trim white margins around drawn circuit, then pad & frame
+        cmd = [
+            magick,
+            str(tmp_canvas),
+            "-fuzz",
+            "5%",
+            "-trim",
+            "+repage",
+        ]
+        if padding > 0:
+            cmd.extend(["-bordercolor", "white", "-border", f"{int(padding)}x{int(padding)}"])
+        if border > 0:
+            cmd.extend(["-bordercolor", "#111111", "-border", f"{int(border)}x{int(border)}"])
+        cmd.append(str(png_path))
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if res.returncode != 0:
+            # Blank white canvas fallback: keep clean canvas
+            tmp_canvas.replace(png_path)
+    finally:
+        tmp_canvas.unlink(missing_ok=True)
+
+    return png_path
 
 
 class EWBGuiError(RuntimeError):
@@ -298,8 +378,11 @@ class EWBGuiController:
         output_path: str | pathlib.Path,
         *,
         focus_if_hidden: bool = False,
+        crop: CropMode = "circuit",
+        padding: int = 20,
+        border: int = 1,
     ) -> pathlib.Path:
-        """Capture a PNG screenshot of the EWB Virtual Desktop window."""
+        """Capture a PNG screenshot of EWB 5.12 (cropped to clean circuit by default)."""
         out = pathlib.Path(output_path).expanduser().resolve()
         out.parent.mkdir(parents=True, exist_ok=True)
 
@@ -312,7 +395,7 @@ class EWBGuiController:
             env = os.environ.copy()
             env["DISPLAY"] = self._headless_display
             subprocess.run([imp, "-window", "root", str(out)], env=env, check=True)
-            return out
+            return crop_ewb_screenshot(out, crop=crop, padding=padding, border=border)
 
         # Visible Hyprland mode using `grim -g`
         grim = shutil.which("grim")
@@ -349,7 +432,7 @@ class EWBGuiController:
         proc = subprocess.run([grim, "-g", geom, str(out)], capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             raise EWBGuiError(f"`grim` failed ({geom}): {proc.stderr.strip()}")
-        return out
+        return crop_ewb_screenshot(out, crop=crop, padding=padding, border=border)
 
     def run_in_ewb(
         self,
@@ -358,6 +441,7 @@ class EWBGuiController:
         mode: WindowMode = "visible",
         settle_s: float = 1.5,
         screenshot_path: str | pathlib.Path | None = None,
+        crop: CropMode = "circuit",
     ) -> dict[str, Any]:
         """Open a circuit in live EWB, start simulation (Ctrl+G), and optionally take a screenshot."""
         if circuit_path is not None or not self.is_running():
@@ -371,6 +455,6 @@ class EWBGuiController:
             "simulation_toggled": shortcut_res,
         }
         if screenshot_path is not None:
-            shot = self.screenshot_ewb(screenshot_path)
+            shot = self.screenshot_ewb(screenshot_path, crop=crop)
             result["screenshot_path"] = str(shot)
         return result

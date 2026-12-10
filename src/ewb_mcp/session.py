@@ -29,12 +29,15 @@ from ewb_mcp.catalog import (
 )
 from ewb_mcp.codec import EWBHeader, EncryptionType, decode_ewb_file, encode_ewb_file
 from ewb_mcp.ewb_tree import EWBBlock, EWBField, parse_ewb_tree
-
-# Wire direction codes verified from WEWB32.EXE / toe1.ewb:
-DIR_RIGHT = 1  # +X
-DIR_DOWN = 2   # +Y
-DIR_LEFT = 4   # -X
-DIR_UP = 8     # -Y
+from ewb_mcp.router import (
+    DIR_DOWN,
+    DIR_LEFT,
+    DIR_RIGHT,
+    DIR_UP,
+    RouteStyle,
+    ewb_pin_geometry,
+    route_wire,
+)
 
 
 @dataclasses.dataclass
@@ -153,6 +156,9 @@ class WireConnection:
     color: int = 0
     net_name: str = ""
     segs: list[tuple[int, int]] = dataclasses.field(default_factory=list)
+    route: RouteStyle = "auto"
+    waypoints: list[tuple[int, int]] = dataclasses.field(default_factory=list)
+    preserve_segs: bool = False
 
     def to_summary(self) -> dict[str, Any]:
         return {
@@ -160,6 +166,7 @@ class WireConnection:
             "to": f"{self.to_ref}.{self.to_pin}",
             "net": self.net_name,
             "color": self.color,
+            "route": self.route,
         }
 
 
@@ -194,136 +201,143 @@ def _rotate_offset(dx: int, dy: int, rotation: int) -> tuple[int, int]:
 
 
 def _compute_manhattan_segs(x1: int, y1: int, x2: int, y2: int) -> list[tuple[int, int]]:
-    """Compute orthogonal EWB wire segments (dir_bitmask, length) from (x1,y1) to (x2,y2)."""
+    """Compute orthogonal EWB Cartesian wire segments (1=+X, 2=+Y/UP, 4=-X, 8=-Y/DOWN)."""
     segs: list[tuple[int, int]] = []
     dx = x2 - x1
     dy = y2 - y1
     if dx != 0:
         segs.append((DIR_RIGHT if dx > 0 else DIR_LEFT, abs(dx)))
     if dy != 0:
-        segs.append((DIR_DOWN if dy > 0 else DIR_UP, abs(dy)))
+        segs.append((DIR_UP if dy > 0 else DIR_DOWN, abs(dy)))
     if not segs:
         segs.append((DIR_RIGHT, 1))
     return segs
 
 
-def _default_project_tree() -> EWBBlock:
+def _default_project_tree(
+    zoom: int = 100,
+    show_values: bool = True,
+    show_labels: bool = False,
+    show_models: bool = True,
+) -> EWBBlock:
     """Return a clean EWB 5.12 Project_5_1 skeleton matching DEFAULT.EWB."""
-    skeleton = """Project_5_1 
-{ 
+    # EWB 5.12 Preferences.Mode bits: 0x10 (16)=Values & Models, 0x20 (32)=RefIDs/Labels
+    mode = (16 if (show_values or show_models) else 0) | (32 if show_labels else 0)
+    skeleton = f"""Project_5_1 
+{{ 
   CircuitHeader 
-  { 
+  {{ 
     InternalCircuitVersion i 511 
-    ZoomFactor i 80 
+    ZoomFactor i {int(zoom)} 
     VersionSpecific 
-    { 
+    {{ 
       SerialNo R "EWB-MCP-512" 
       Version R "Version 5.12" 
-    }
+    }}
     Library 
-    { 
+    {{ 
       Name R "$" 
-    }
+    }}
     PrintSettings 
-    { 
+    {{ 
       Choices i:13 0 0 0 0 0 0 0 0 0 0 0 0 0 
       WkSpacePageBrk i 0 
       MacroPageBrk i 0 
       PrintZoom i 2000 
-    }
-  }
+    }}
+  }}
   Circuit 
-  { 
+  {{ 
     Preferences 
-    { 
-      Mode i 16 
+    {{ 
+      Mode i {mode} 
       Info i:10 1 0 100 1 0 1 1 1 10485760 0 
       ShowNodes i 0 
       Fonts 
-      { 
+      {{ 
         Label 
-        { 
+        {{ 
           Name R "Arial" 
           Size i -15 
           Type i 0 
           Color i 16711680 
-        }
+        }}
         Model 
-        { 
+        {{ 
           Name R "Arial" 
           Size i -15 
           Type i 0 
           Color i 16711680 
-        }
-      }
+        }}
+      }}
       Wiring 
-      { 
+      {{ 
         Manual i 0 
         Auto i 1 
         AutoModed i 0 
-        Reroute i 1 
+        Reroute i 0 
         Still i 0 
         AutoDelete i 1 
-      }
-    }
+      }}
+    }}
     Elements 
-    { 
-    }
+    {{ 
+    }}
     Wires 
-    { 
-    }
+    {{ 
+    }}
     InstSettings 
-    { 
+    {{ 
       MultiMeter 
-      { 
+      {{ 
         Mode i 2 
         InpType i 2 
         Value r:4 1 1 0.01 1 
         Scale i:4 1 3 0 2 
-      }
+      }}
       FuncGen 
-      { 
+      {{ 
         Mode i 1 
         Wave r:4 1 50 10 0 
         Symmetry i -1 
         Units i:2 0 2 
-      }
+      }}
       Oscilloscope 
-      { 
+      {{ 
         Pos i:6 0 29 1 4 0 1 
         Value i:6 17 0 3 17 0 3 
         Size i 0 
-      }
+      }}
       Bode 
-      { 
+      {{ 
         Data i:15 -1 -1 0 30 0 10 0 30 1 1 1 10 0 10 4 
-      }
+      }}
       WordGen 
-      { 
+      {{ 
         Pattern 
-        { 
+        {{ 
           Initial i 0 
           Final i 999 
-        }
+        }}
         Data i:5 3 1 1 10 1 
-      }
+      }}
       TruthTable 
-      { 
+      {{ 
         BoolExpr A "" 
         Mask i 0 
-      }
+      }}
       LogicAnalyzer 
-      { 
+      {{ 
         Values i:5 1 21 0 2 2 
         ClockMode i 0 
         Pattern A "xxxxxxxxxxxxxxxx" 
         Pattern A "xxxxxxxxxxxxxxxx" 
         Pattern A "xxxxxxxxxxxxxxxx" 
         ClksPerDiv i 0 
-      }
-    }
-  }
-}
+      }}
+    }}
+  }}
+}}
 """
     return parse_ewb_tree(skeleton)
 
@@ -339,11 +353,20 @@ class CircuitSession:
         header: EWBHeader | None = None,
         template_tree: EWBBlock | None = None,
         source_path: pathlib.Path | None = None,
+        zoom: int = 100,
+        show_values: bool = True,
+        show_labels: bool = False,
+        show_models: bool = True,
     ) -> None:
         self.session_id = session_id
         self.name = name
         self.header = header or EWBHeader(description=description, encryption_type=2)
-        self.template_tree = template_tree or _default_project_tree()
+        self.template_tree = template_tree or _default_project_tree(
+            zoom=zoom,
+            show_values=show_values,
+            show_labels=show_labels,
+            show_models=show_models,
+        )
         self.source_path = source_path
         self.elements: list[ElementInstance] = []
         self.wires: list[WireConnection] = []
@@ -351,6 +374,34 @@ class CircuitSession:
         self.instrument_settings: dict[str, dict[str, Any]] = {}
         self._grid_col = 0
         self._grid_row = 0
+
+    def set_display_options(
+        self,
+        *,
+        zoom: int | None = None,
+        show_values: bool | None = None,
+        show_labels: bool | None = None,
+        show_models: bool | None = None,
+    ) -> dict[str, Any]:
+        """Update EWB ZoomFactor and Preferences.Mode display flags."""
+        hdr = self.template_tree.ensure_block("CircuitHeader")
+        if zoom is not None:
+            hdr.set_field("ZoomFactor", "i", int(zoom))
+        prefs = self.template_tree.ensure_block("Circuit").ensure_block("Preferences")
+        mode = int(prefs.get_value("Mode", 16) or 16)
+        if show_values is not None or show_models is not None:
+            on = bool(show_values) if show_values is not None else bool(show_models)
+            mode = (mode | 16) if on else (mode & ~16)
+        if show_labels is not None:
+            mode = (mode | 32) if show_labels else (mode & ~32)
+        prefs.set_field("Mode", "i", mode)
+        return {
+            "zoom": hdr.get_value("ZoomFactor", 100),
+            "mode": mode,
+            "show_values": bool(mode & 16),
+            "show_labels": bool(mode & 32),
+            "show_models": bool(mode & 16),
+        }
 
     def get_element(self, ref_id: str) -> ElementInstance:
         for el in self.elements:
@@ -528,13 +579,38 @@ class CircuitSession:
         el.y = int(y)
         if rotation is not None:
             el.rotation = int(rotation)
-        # Recompute Manhattan routing for attached wires
+        # Re-route attached wires using exact EWB pin geometry
         for w in self.wires:
             if w.from_ref == el.ref_id or w.to_ref == el.ref_id:
-                x1, y1 = self.get_element(w.from_ref).pin_position(w.from_pin)
-                x2, y2 = self.get_element(w.to_ref).pin_position(w.to_pin)
-                w.segs = _compute_manhattan_segs(x1, y1, x2, y2)
+                w.preserve_segs = False
+                w.segs = route_wire(
+                    self.get_element(w.from_ref),
+                    w.from_pin,
+                    self.get_element(w.to_ref),
+                    w.to_pin,
+                    self.elements,
+                    route=w.route,
+                    waypoints=w.waypoints or None,
+                )
         return el
+
+    def align_pin(
+        self,
+        ref_id: str,
+        pin: int | str,
+        target_x: int,
+        target_y: int,
+        rotation: int | None = None,
+    ) -> ElementInstance:
+        """Position an element so its exact EWB pin sits at `(target_x, target_y)`."""
+        el = self.get_element(ref_id)
+        if rotation is not None:
+            el.rotation = int(rotation)
+        p = el.resolve_pin(pin)
+        px, py, _ = ewb_pin_geometry(el, p.index)
+        dx = target_x - px
+        dy = target_y - py
+        return self.move_component(ref_id, el.x + dx, el.y + dy, rotation=el.rotation)
 
     def remove_element(self, ref_id: str) -> bool:
         el = self.get_element(ref_id)
@@ -552,6 +628,8 @@ class CircuitSession:
         to_ref: str,
         to_pin: int | str,
         color: int = 0,
+        route: RouteStyle = "auto",
+        waypoints: list[tuple[int, int]] | list[list[int]] | None = None,
     ) -> WireConnection:
         e1 = self.get_element(from_ref)
         e2 = self.get_element(to_ref)
@@ -561,26 +639,86 @@ class CircuitSession:
         if e1.ref_id == e2.ref_id and p1.index == p2.index:
             raise ValueError(f"Cannot connect pin {e1.ref_id}.{p1.name} to itself")
 
-        # Deduplicate identical connections
+        wps = [(int(pt[0]), int(pt[1])) for pt in waypoints] if waypoints else []
+
+        # Deduplicate identical connections (updating routing if re-specified)
         for existing in self.wires:
             a = (existing.from_ref, existing.from_pin, existing.to_ref, existing.to_pin)
             b = (e1.ref_id, p1.index, e2.ref_id, p2.index)
             if a == b or a == (b[2], b[3], b[0], b[1]):
+                existing.route = route
+                existing.waypoints = wps
+                existing.color = color
+                existing.preserve_segs = False
+                existing.segs = route_wire(
+                    self.get_element(existing.from_ref),
+                    existing.from_pin,
+                    self.get_element(existing.to_ref),
+                    existing.to_pin,
+                    self.elements,
+                    route=route,
+                    waypoints=wps or None,
+                )
                 return existing
 
-        x1, y1 = e1.pin_position(p1.index)
-        x2, y2 = e2.pin_position(p2.index)
+        segs = route_wire(
+            e1, p1.index, e2, p2.index, self.elements, route=route, waypoints=wps or None
+        )
         wire = WireConnection(
             from_ref=e1.ref_id,
             from_pin=p1.index,
             to_ref=e2.ref_id,
             to_pin=p2.index,
             color=color,
-            segs=_compute_manhattan_segs(x1, y1, x2, y2),
+            segs=segs,
+            route=route,
+            waypoints=wps,
+            preserve_segs=False,
         )
         self.wires.append(wire)
         self._recompute_nets()
         return wire
+
+    def reroute_wires(self) -> None:
+        """Recompute clean orthogonal wire paths for all non-preserved wires."""
+        for w in self.wires:
+            if w.preserve_segs:
+                continue
+            try:
+                e1 = self.get_element(w.from_ref)
+                e2 = self.get_element(w.to_ref)
+            except KeyError:
+                continue
+            w.segs = route_wire(
+                e1,
+                w.from_pin,
+                e2,
+                w.to_pin,
+                self.elements,
+                route=w.route,
+                waypoints=w.waypoints or None,
+            )
+
+    def auto_center_to_viewport(self, target_x: int = 1120, target_y: int = 800) -> tuple[int, int]:
+        """Translate circuit into EWB 5.12's default visible viewport if outside it."""
+        if not self.elements:
+            return 0, 0
+        xs = [e.x for e in self.elements]
+        ys = [e.y for e in self.elements]
+        min_x, max_x = min(xs), max(xs)
+        min_y, max_y = min(ys), max(ys)
+        # EWB 5.12 default viewport comfortably shows x in [720..1580], y in [500..1080]
+        if 720 <= min_x and max_x <= 1580 and 500 <= min_y and max_y <= 1080:
+            return 0, 0
+        dx = target_x - (min_x + max_x) // 2
+        dy = target_y - (min_y + max_y) // 2
+        for el in self.elements:
+            el.x += dx
+            el.y += dy
+        for w in self.wires:
+            if w.waypoints:
+                w.waypoints = [(wx + dx, wy + dy) for wx, wy in w.waypoints]
+        return dx, dy
 
     def disconnect_pins(
         self,
@@ -774,6 +912,7 @@ class CircuitSession:
     def to_ewb_tree(self) -> EWBBlock:
         """Build a native EWB 5.12 Project_5_1 EWBBlock from the current session."""
         self._recompute_nets()
+        self.reroute_wires()
         tree = copy.deepcopy(self.template_tree)
         circ = tree.ensure_block("Circuit")
 
@@ -845,7 +984,10 @@ class CircuitSession:
         self,
         output_path: str | pathlib.Path,
         encryption_type: EncryptionType = 2,
+        auto_center: bool = True,
     ) -> pathlib.Path:
+        if auto_center:
+            self.auto_center_to_viewport()
         tree = self.to_ewb_tree()
         body = tree.serialize(newline="\r\n")
         return encode_ewb_file(
@@ -927,7 +1069,7 @@ def _element_to_ewb_block(el: ElementInstance) -> EWBBlock:
         children.append(EWBField("Value", "r", list(el.values), is_array=True))
     children.append(EWBField("ModelUnits", "i", list(el.units) or [0], is_array=True))
     children.append(EWBBlock("Common", [EWBField("RefID", "A", el.ref_id)]))
-    if el.model_name or el.type_id in ("dc_voltage", "ac_voltage", "dc_current", "ac_current"):
+    if el.type_id not in ("ground", "connector", "node_marker"):
         children.append(EWBField("ModelName", "R", el.model_name))
     children.append(EWBField("Status", "i", 0))
     if el.type_id in ("dc_voltage", "ac_voltage", "dc_current", "ac_current"):
@@ -1069,6 +1211,7 @@ def load_session_from_ewb(
                     color=int(wb.get_value("colour", 0) or 0),
                     net_name=str(wb.get_value("node_p") or ""),
                     segs=segs,
+                    preserve_segs=True,
                 )
             )
 
@@ -1087,11 +1230,23 @@ class SessionManager:
         name: str = "untitled",
         description: str = "",
         session_id: str | None = None,
+        zoom: int = 100,
+        show_values: bool = True,
+        show_labels: bool = False,
+        show_models: bool = True,
     ) -> CircuitSession:
         sid = session_id or uuid.uuid4().hex[:8]
         if sid in self._sessions:
             raise ValueError(f"Session {sid!r} already exists")
-        sess = CircuitSession(session_id=sid, name=name, description=description)
+        sess = CircuitSession(
+            session_id=sid,
+            name=name,
+            description=description,
+            zoom=zoom,
+            show_values=show_values,
+            show_labels=show_labels,
+            show_models=show_models,
+        )
         self._sessions[sid] = sess
         return sess
 
