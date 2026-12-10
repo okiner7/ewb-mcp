@@ -1,0 +1,330 @@
+"""Dedicated Wine Virtual Desktop prefix manager and launcher for EWB 5.12 on Linux/Hyprland.
+
+Why Virtual Desktop?
+Electronics Workbench 5.12 (1998 Win32 MDI app) spawns floating toolbars, parts bins,
+and virtual instrument windows (oscilloscope, multimeter, function generator, Bode plotter).
+On tiling Wayland compositors like Hyprland, Wine exposes each child/tool window separately,
+causing panels to scatter, tile, and lose focus. Running WEWB32.EXE inside an isolated Wine
+Virtual Desktop (`wine explorer /desktop=EWB512,<WxH>`) keeps the entire EWB workspace
+inside a single clean window while fixing Win98 compatibility, EWBFNT.FON, and DLL overrides.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+from typing import Literal
+
+DEFAULT_EWB_DIR = pathlib.Path("/home/vinio666/Projects/EWB512")
+DEFAULT_PREFIX_DIR = pathlib.Path.home() / ".local" / "share" / "ewb-mcp" / "wineprefix"
+DEFAULT_DESKTOP_NAME = "EWB512"
+DEFAULT_RESOLUTION = "1280x960"
+MARKER_FILE = ".ewb_mcp_prefix_v1"
+
+WindowMode = Literal["visible", "headless"]
+
+
+@dataclasses.dataclass
+class WineConfig:
+    ewb_dir: pathlib.Path = DEFAULT_EWB_DIR
+    wineprefix: pathlib.Path = DEFAULT_PREFIX_DIR
+    desktop_name: str = DEFAULT_DESKTOP_NAME
+    resolution: str = DEFAULT_RESOLUTION
+    win_version: str = "win98"
+
+    @classmethod
+    def from_env(cls) -> WineConfig:
+        ewb_dir = pathlib.Path(os.environ.get("EWB_DIR", str(DEFAULT_EWB_DIR))).expanduser()
+        prefix = pathlib.Path(
+            os.environ.get("EWB_WINEPREFIX", str(DEFAULT_PREFIX_DIR))
+        ).expanduser()
+        resolution = os.environ.get("EWB_RESOLUTION", DEFAULT_RESOLUTION)
+        return cls(ewb_dir=ewb_dir, wineprefix=prefix, resolution=resolution)
+
+    @property
+    def wewb_exe(self) -> pathlib.Path:
+        return self.ewb_dir / "WEWB32.EXE"
+
+    @property
+    def font_file(self) -> pathlib.Path:
+        return self.ewb_dir / "EWBFNT.FON"
+
+    @property
+    def marker_path(self) -> pathlib.Path:
+        return self.wineprefix / MARKER_FILE
+
+    def base_env(self) -> dict[str, str]:
+        env = os.environ.copy()
+        env["WINEPREFIX"] = str(self.wineprefix)
+        # Suppress noisy fixme logs by default unless user explicitly set WINEDEBUG.
+        env.setdefault("WINEDEBUG", "-all")
+        # Use bundled 1997 MFC42/MSVCRT shipped next to WEWB32.EXE when available.
+        env["WINEDLLOVERRIDES"] = "mfc42,msvcrt=n,b;winemenubuilder.exe=d"
+        # Ensure Wine runs under XWayland/X11 when DISPLAY is set (virtual desktop is
+        # rock-solid under X11/XWayland and works identically under xvfb-run).
+        if env.get("DISPLAY"):
+            env.pop("WAYLAND_DISPLAY", None)
+        return env
+
+
+def _build_prefix_reg(cfg: WineConfig) -> str:
+    """Build a .reg file applying Win98 compat, Virtual Desktop, and EWBFNT.FON."""
+    return (
+        "Windows Registry Editor Version 5.00\r\n"
+        "\r\n"
+        "[HKEY_CURRENT_USER\\Software\\Wine]\r\n"
+        f'"Version"="{cfg.win_version}"\r\n'
+        "\r\n"
+        "[HKEY_CURRENT_USER\\Software\\Wine\\AppDefaults\\WEWB32.EXE]\r\n"
+        f'"Version"="{cfg.win_version}"\r\n'
+        "\r\n"
+        "[HKEY_CURRENT_USER\\Software\\Wine\\Explorer]\r\n"
+        f'"Desktop"="{cfg.desktop_name}"\r\n'
+        "\r\n"
+        "[HKEY_CURRENT_USER\\Software\\Wine\\Explorer\\Desktops]\r\n"
+        f'"{cfg.desktop_name}"="{cfg.resolution}"\r\n'
+        "\r\n"
+        "[HKEY_CURRENT_USER\\Software\\Wine\\X11 Driver]\r\n"
+        '"Managed"="Y"\r\n'
+        '"Decorated"="Y"\r\n'
+        '"GrabPointer"="N"\r\n'
+        "\r\n"
+        "[HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts]\r\n"
+        '"Electronics Workbench Font"="EWBFNT.FON"\r\n'
+    )
+
+
+def ensure_prefix(cfg: WineConfig, force: bool = False) -> pathlib.Path:
+    """Initialize and configure the dedicated Wine prefix for EWB 5.12."""
+    wine = shutil.which("wine")
+    if not wine:
+        raise RuntimeError("`wine` binary not found in PATH. Install with: sudo pacman -S wine")
+
+    if cfg.marker_path.exists() and not force:
+        return cfg.wineprefix
+
+    cfg.wineprefix.mkdir(parents=True, exist_ok=True)
+    env = cfg.base_env()
+    # Prevent wineboot from popping up GUI prompts during headless setup.
+    env["DISPLAY"] = ""
+
+    subprocess.run([wine, "wineboot", "--init"], env=env, check=True)
+
+    # Install EWB's custom bitmap schematic font into the prefix.
+    fonts_dir = cfg.wineprefix / "drive_c" / "windows" / "Fonts"
+    fonts_dir.mkdir(parents=True, exist_ok=True)
+    if cfg.font_file.exists():
+        shutil.copy2(cfg.font_file, fonts_dir / "EWBFNT.FON")
+
+    reg_content = _build_prefix_reg(cfg)
+    with tempfile.NamedTemporaryFile("w", suffix=".reg", delete=False, encoding="ascii") as tf:
+        tf.write(reg_content)
+        reg_path = pathlib.Path(tf.name)
+    try:
+        subprocess.run([wine, "regedit", str(reg_path)], env=env, check=True)
+    finally:
+        reg_path.unlink(missing_ok=True)
+
+    # Flush wineserver so registry writes hit disk cleanly before returning.
+    wineserver = shutil.which("wineserver")
+    if wineserver:
+        subprocess.run([wineserver, "-w"], env=env, check=False)
+
+    cfg.marker_path.write_text(
+        f"ewb_dir={cfg.ewb_dir}\nresolution={cfg.resolution}\nwin_version={cfg.win_version}\n",
+        encoding="utf-8",
+    )
+    return cfg.wineprefix
+
+
+def linux_to_wine_path(path: pathlib.Path, cfg: WineConfig) -> str:
+    """Convert an absolute Linux path to a Windows path inside the Wine prefix."""
+    resolved = path.expanduser().resolve()
+    winepath = shutil.which("winepath")
+    if winepath and cfg.wineprefix.exists():
+        env = cfg.base_env()
+        env["DISPLAY"] = ""
+        res = subprocess.run(
+            [winepath, "-w", str(resolved)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip()
+    # Deterministic fallback: Wine always maps root '/' to Z:\
+    return "Z:" + str(resolved).replace("/", "\\")
+
+
+def build_launch_command(
+    cfg: WineConfig,
+    circuit_path: pathlib.Path | None = None,
+    mode: WindowMode = "visible",
+) -> list[str]:
+    """Build the command vector to launch EWB 5.12 in a Wine Virtual Desktop."""
+    wine = shutil.which("wine") or "wine"
+    wewb_win = linux_to_wine_path(cfg.wewb_exe, cfg)
+    cmd = [
+        wine,
+        "explorer",
+        f"/desktop={cfg.desktop_name},{cfg.resolution}",
+        wewb_win,
+    ]
+    if circuit_path is not None:
+        cmd.append(linux_to_wine_path(circuit_path, cfg))
+
+    if mode == "headless":
+        xvfb = shutil.which("xvfb-run")
+        if not xvfb:
+            raise RuntimeError(
+                "`xvfb-run` is required for headless/background EWB mode. "
+                "Install it with: sudo pacman -S xorg-server-xvfb"
+            )
+        w, h = cfg.resolution.lower().split("x", 1)
+        cmd = [xvfb, "-a", "-s", f"-screen 0 {w}x{h}x24", *cmd]
+
+    return cmd
+
+
+def launch_ewb(
+    cfg: WineConfig,
+    circuit_path: pathlib.Path | None = None,
+    mode: WindowMode = "visible",
+    wait: bool = False,
+) -> subprocess.Popen[bytes]:
+    """Launch EWB 5.12 inside the dedicated Wine Virtual Desktop."""
+    if not cfg.wewb_exe.exists():
+        raise FileNotFoundError(f"WEWB32.EXE not found at {cfg.wewb_exe}")
+    if circuit_path is not None and not circuit_path.exists():
+        raise FileNotFoundError(f"Circuit file not found: {circuit_path}")
+
+    ensure_prefix(cfg)
+    cmd = build_launch_command(cfg, circuit_path=circuit_path, mode=mode)
+    env = cfg.base_env()
+
+    proc = subprocess.Popen(cmd, cwd=str(cfg.ewb_dir), env=env)
+    if wait:
+        proc.wait()
+    return proc
+
+
+def run_doctor(cfg: WineConfig) -> dict[str, object]:
+    """Inspect system environment and return diagnostic status report."""
+    checks: list[tuple[str, bool, str]] = []
+
+    wine = shutil.which("wine")
+    checks.append(("wine", bool(wine), wine or "MISSING -> sudo pacman -S wine"))
+
+    wewb_ok = cfg.wewb_exe.exists()
+    checks.append(
+        ("EWB512 WEWB32.EXE", wewb_ok, str(cfg.wewb_exe) if wewb_ok else f"MISSING at {cfg.wewb_exe}")
+    )
+
+    font_ok = cfg.font_file.exists()
+    checks.append(
+        ("EWBFNT.FON", font_ok, str(cfg.font_file) if font_ok else f"MISSING at {cfg.font_file}")
+    )
+
+    prefix_ok = cfg.marker_path.exists()
+    checks.append(
+        (
+            "Dedicated Wine prefix",
+            prefix_ok,
+            str(cfg.wineprefix) if prefix_ok else f"Not initialized yet -> run `ewb-launch setup`",
+        )
+    )
+
+    ngspice = shutil.which("ngspice")
+    checks.append(
+        (
+            "ngspice (optional, Stage 3)",
+            bool(ngspice),
+            ngspice or "Not installed -> sudo pacman -S ngspice",
+        )
+    )
+
+    xvfb = shutil.which("xvfb-run")
+    checks.append(
+        (
+            "xvfb-run (optional, headless mode)",
+            bool(xvfb),
+            xvfb or "Not installed -> sudo pacman -S xorg-server-xvfb",
+        )
+    )
+
+    hyprctl = shutil.which("hyprctl")
+    grim = shutil.which("grim")
+    checks.append(("hyprctl", bool(hyprctl), hyprctl or "Not detected (non-Hyprland session)"))
+    checks.append(("grim", bool(grim), grim or "Not installed -> sudo pacman -S grim"))
+
+    return {
+        "ewb_dir": str(cfg.ewb_dir),
+        "wineprefix": str(cfg.wineprefix),
+        "resolution": cfg.resolution,
+        "checks": [{"name": n, "ok": ok, "detail": d} for n, ok, d in checks],
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    cfg = WineConfig.from_env()
+    parser = argparse.ArgumentParser(
+        prog="ewb-launch",
+        description="Manage isolated Wine Virtual Desktop prefix and launch EWB 5.12 cleanly on Hyprland.",
+    )
+    parser.add_argument("--ewb-dir", type=pathlib.Path, default=cfg.ewb_dir)
+    parser.add_argument("--prefix", type=pathlib.Path, default=cfg.wineprefix)
+    parser.add_argument("--resolution", default=cfg.resolution, help="Virtual desktop WxH (default 1280x960)")
+
+    sub = parser.add_subparsers(dest="cmd")
+
+    p_setup = sub.add_parser("setup", help="Initialize/reapply dedicated Wine Virtual Desktop prefix")
+    p_setup.add_argument("--force", action="store_true", help="Re-apply registry and font settings")
+
+    p_open = sub.add_parser("open", help="Launch EWB 5.12 (optionally opening a .ewb circuit)")
+    p_open.add_argument("circuit", nargs="?", type=pathlib.Path, help="Optional .ewb file to open")
+    p_open.add_argument("--mode", choices=("visible", "headless"), default="visible")
+    p_open.add_argument("--wait", action="store_true", help="Wait for EWB process to exit")
+
+    sub.add_parser("doctor", help="Check Wine, EWB512, prefix, ngspice, xvfb-run, and Hyprland tools")
+
+    args = parser.parse_args(argv)
+    cfg = WineConfig(ewb_dir=args.ewb_dir, wineprefix=args.prefix, resolution=args.resolution)
+
+    cmd = args.cmd or "open"
+    if cmd == "setup":
+        prefix = ensure_prefix(cfg, force=getattr(args, "force", False))
+        print(f"Wine Virtual Desktop prefix ready: {prefix} ({cfg.desktop_name}, {cfg.resolution}, {cfg.win_version})")
+        return 0
+
+    if cmd == "doctor":
+        report = run_doctor(cfg)
+        print(f"EWB_DIR:    {report['ewb_dir']}")
+        print(f"WINEPREFIX: {report['wineprefix']}")
+        print(f"DESKTOP:    {cfg.desktop_name} ({report['resolution']})")
+        print("-" * 64)
+        for item in report["checks"]:  # type: ignore[union-attr]
+            mark = "OK  " if item["ok"] else "WARN"
+            print(f"[{mark}] {item['name']:36s} {item['detail']}")
+        return 0
+
+    if cmd == "open":
+        circuit = getattr(args, "circuit", None)
+        mode = getattr(args, "mode", "visible")
+        wait = getattr(args, "wait", False)
+        proc = launch_ewb(cfg, circuit_path=circuit, mode=mode, wait=wait)
+        if not wait:
+            print(f"Launched EWB 5.12 (pid={proc.pid}, mode={mode}, desktop={cfg.desktop_name} {cfg.resolution})")
+        return proc.returncode if wait and proc.returncode is not None else 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

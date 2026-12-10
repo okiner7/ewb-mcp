@@ -1,0 +1,41 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# EWB 5.12 proprietary binaries & Wine prefix (NEVER commit!)
+EWB512/
+wineprefix/
+.wine*/
+*.exe
+*.EXE
+*.dll
+*.DLL
+*.ewx
+*.EWX
+*.ddl
+*.DDL
+*.wdl
+*.WDL
+*.res
+*.RES
+*.hlp
+*.HLP
+*.fon
+*.FON
+*.gid
+*.GID
+
+# Local / temporary files
+.env
+tmp/
+*.tmp
+*.log
+*.png
+*.svg
