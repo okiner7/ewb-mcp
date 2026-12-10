@@ -145,8 +145,9 @@ def export_spice(
             mname = ensure_model(
                 el.model_name, dname, default_def, category="BJT_NPN" if is_npn else "BJT_PNP"
             )
+            # EWB BJT pinout: 0=B, 1=C, 2=E; SPICE Q expects: C B E
             lines.append(
-                f"{_spice_ref('Q', el.ref_id)} {pin_net(el.ref_id, 0)} {pin_net(el.ref_id, 1)} {pin_net(el.ref_id, 2)} {mname}"
+                f"{_spice_ref('Q', el.ref_id)} {pin_net(el.ref_id, 1)} {pin_net(el.ref_id, 0)} {pin_net(el.ref_id, 2)} {mname}"
             )
         elif t in ("jfet_n", "jfet_p"):
             is_n = t == "jfet_n"
@@ -213,7 +214,8 @@ def export_spice(
             amp = float(fg.get("Amp", 10.0))
             freq = float(fg.get("Freq", 1000.0))
             offset = float(fg.get("Offset", 0.0))
-            np_net, ncom = pin_net(el.ref_id, 0), pin_net(el.ref_id, 1)
+            # EWB Function Generator pinout: 0='-', 1='COM', 2='+'
+            np_net, ncom = pin_net(el.ref_id, 2), pin_net(el.ref_id, 1)
             lines.append(
                 f"{_spice_ref('V', el.ref_id)} {np_net} {ncom} "
                 f"SIN({offset:g} {amp:g} {freq:g}) AC {amp / math.sqrt(2.0):g}"
@@ -364,8 +366,9 @@ def import_spice(
             mdef = sess.custom_spice_models.get(mod_name, "").upper()
             ctype = "bjt_pnp" if "PNP" in mdef else "bjt_npn"
             el = sess.add_component(ctype, ref_id=ref, model=mod_name)
-            net_endpoints[tokens[1]].append((el.ref_id, 0))
-            net_endpoints[tokens[2]].append((el.ref_id, 1))
+            # SPICE Q tokens: C B E -> EWB pins: 1=C, 0=B, 2=E
+            net_endpoints[tokens[1]].append((el.ref_id, 1))
+            net_endpoints[tokens[2]].append((el.ref_id, 0))
             net_endpoints[tokens[3]].append((el.ref_id, 2))
         elif kind == "J" and len(tokens) >= 5:
             mod_name = tokens[4]

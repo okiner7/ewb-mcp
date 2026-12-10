@@ -182,7 +182,7 @@ def _mna_solve(
             amp = float(fg.get("Amp", 10.0))
             offset = float(fg.get("Offset", 0.0))
             rhs = complex(offset, 0.0) if mode == "dc" else complex(amp / math.sqrt(2.0), 0.0)
-            v_branches.append((el.ref_id, pnet(el.ref_id, 0), pnet(el.ref_id, 1), rhs, None))
+            v_branches.append((el.ref_id, pnet(el.ref_id, 2), pnet(el.ref_id, 1), rhs, None))
         elif t == "ammeter":
             v_branches.append((el.ref_id, pnet(el.ref_id, 0), pnet(el.ref_id, 1), complex(0.0, 0.0), None))
         elif t == "inductor" and mode == "dc":
