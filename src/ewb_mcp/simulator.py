@@ -24,6 +24,7 @@ import tempfile
 from typing import Any, Literal
 
 from ewb_mcp.catalog import FREQ_SCALE, ModelsCatalog, format_spice_number, parse_eng_value
+from ewb_mcp.instruments import decode_all_inst_settings
 from ewb_mcp.session import CircuitSession
 from ewb_mcp.spice import export_spice
 from ewb_mcp.wine_launcher import find_ngspice, is_windows
@@ -179,11 +180,18 @@ def _mna_solve(
             rhs = complex(val, 0.0) if mode == "dc" else complex(0.0, 0.0)
             v_branches.append((el.ref_id, pnet(el.ref_id, 0), ref_net, rhs, None))
         elif t == "function_generator":
-            fg = session.instrument_settings.get("function_generator", {})
-            amp = float(fg.get("Amp", 10.0))
-            offset = float(fg.get("Offset", 0.0))
+            fg_dec = decode_all_inst_settings(session.template_tree).get("function_generator", {})
+            fg_legacy = session.instrument_settings.get("function_generator", {})
+            amp = float(fg_dec.get("amplitude_v", fg_legacy.get("Amp", 10.0)))
+            offset = float(fg_dec.get("offset_v", fg_legacy.get("Offset", 0.0)))
             rhs = complex(offset, 0.0) if mode == "dc" else complex(amp / math.sqrt(2.0), 0.0)
-            v_branches.append((el.ref_id, pnet(el.ref_id, 2), pnet(el.ref_id, 1), rhs, None))
+            nneg = nets.get((el.ref_id, 0))
+            ncom = pnet(el.ref_id, 1)
+            npos = nets.get((el.ref_id, 2))
+            if npos is not None or nneg is None:
+                v_branches.append((el.ref_id, npos or pnet(el.ref_id, 2), ncom, rhs, None))
+            if nneg is not None and nneg != ncom:
+                v_branches.append((f"{el.ref_id}_NEG", nneg, ncom, -rhs, None))
         elif t == "ammeter":
             v_branches.append((el.ref_id, pnet(el.ref_id, 0), pnet(el.ref_id, 1), complex(0.0, 0.0), None))
         elif t == "inductor" and mode == "dc":
@@ -349,6 +357,11 @@ def _compute_meter_readings(
 # ngspice Batch Execution Helpers
 # ---------------------------------------------------------------------------
 
+def _strip_spice_end(netlist: str) -> str:
+    """Strip only standalone `.END` lines without corrupting `.ENDS` subcircuit terminators."""
+    return re.sub(r"(?im)^\s*\.end\s*$", "", netlist).rstrip()
+
+
 def _run_ngspice_deck(deck: str, timeout_s: float = 20.0) -> tuple[str, str]:
     ng = find_ngspice()
     if not ng:
@@ -417,7 +430,7 @@ def simulate_dc_op(
 
     # ngspice path
     sp = export_spice(session, models_catalog=models_catalog)
-    base_deck = sp["netlist"].replace(".END", "").rstrip()
+    base_deck = _strip_spice_end(sp["netlist"])
     deck = base_deck + "\n.op\n.control\nrun\nprint all\nquit\n.endc\n.END\n"
     stdout, _stderr = _run_ngspice_deck(deck)
 
@@ -494,7 +507,7 @@ def simulate_dc_sweep(
 
     # ngspice path
     sp = export_spice(session, models_catalog=models_catalog)
-    base_deck = sp["netlist"].replace(".END", "").rstrip()
+    base_deck = _strip_spice_end(sp["netlist"])
     vec_exprs = [f"v({n})" for n in target_nodes]
     with tempfile.TemporaryDirectory(prefix="ewb_dc_") as tmpdir:
         out_dat = pathlib.Path(tmpdir) / "sweep.dat"
@@ -536,15 +549,39 @@ def simulate_ac(
         raise SimulationError(f"Invalid AC frequency range: {f_start} .. {f_stop} Hz")
 
     nets = session.compute_nets()
-    non_zero = sorted({n for n in nets.values() if n != "0"}, key=lambda s: (int(s) if s.isdigit() else 999, s))
-    out_n = output_node or (non_zero[-1] if non_zero else "1")
+    wired_pins = {(w.from_ref, w.from_pin) for w in session.wires} | {(w.to_ref, w.to_pin) for w in session.wires}
+    non_zero = sorted(
+        {nets[p] for p in wired_pins if p in nets and nets[p] != "0"},
+        key=lambda s: (int(s) if s.isdigit() else 999, s),
+    )
 
-    # Auto-detect input node from AC voltage source or function generator if not specified
-    in_n = input_node
+    # Auto-detect output/input nodes from a placed Bode Plotter first (OUT+=pin 2, IN+=pin 0)
+    bode_in: str | None = None
+    bode_out: str | None = None
+    for el in session.elements:
+        if el.type_id == "bode_plotter":
+            bi = nets.get((el.ref_id, 0)) if (el.ref_id, 0) in wired_pins else None
+            bo = nets.get((el.ref_id, 2)) if (el.ref_id, 2) in wired_pins else None
+            if bi and bi != "0":
+                bode_in = bi
+            if bo and bo != "0":
+                bode_out = bo
+            if bode_in or bode_out:
+                break
+
+    out_n = output_node or bode_out or (non_zero[-1] if non_zero else "1")
+
+    # Auto-detect input node from Bode Plotter IN+, AC voltage source (+=0), or Function Generator (+=2, -=0)
+    in_n = input_node or bode_in
     if in_n is None:
         for el in session.elements:
-            if el.type_id in ("ac_voltage", "function_generator"):
+            if el.type_id == "ac_voltage":
                 cand = nets.get((el.ref_id, 0))
+                if cand and cand != "0":
+                    in_n = cand
+                    break
+            elif el.type_id == "function_generator":
+                cand = nets.get((el.ref_id, 2)) or nets.get((el.ref_id, 0))
                 if cand and cand != "0":
                     in_n = cand
                     break
@@ -592,7 +629,7 @@ def simulate_ac(
 
     # ngspice path
     sp = export_spice(session, models_catalog=models_catalog)
-    base_deck = sp["netlist"].replace(".END", "").rstrip()
+    base_deck = _strip_spice_end(sp["netlist"])
     expr = f"v({out_n})/v({in_n})" if in_n else f"v({out_n})"
     with tempfile.TemporaryDirectory(prefix="ewb_ac_") as tmpdir:
         out_dat = pathlib.Path(tmpdir) / "ac.dat"
@@ -659,11 +696,29 @@ def simulate_transient(
         raise SimulationError("stop_time and step_time must be positive.")
 
     nets = session.compute_nets()
-    target_nodes = nodes or sorted({n for n in nets.values() if n != "0"})
+    wired_pins = {(w.from_ref, w.from_pin) for w in session.wires} | {(w.to_ref, w.to_pin) for w in session.wires}
+    scope_channels: dict[str, str] = {}
+    for el in session.elements:
+        if el.type_id == "oscilloscope":
+            na = nets.get((el.ref_id, 0)) if (el.ref_id, 0) in wired_pins else None
+            nb = nets.get((el.ref_id, 1)) if (el.ref_id, 1) in wired_pins else None
+            if na and na != "0":
+                scope_channels["A"] = na
+            if nb and nb != "0":
+                scope_channels["B"] = nb
+            if scope_channels:
+                break
+
+    if nodes:
+        target_nodes = nodes
+    elif scope_channels:
+        target_nodes = list(dict.fromkeys(scope_channels.values()))
+    else:
+        target_nodes = sorted({nets[p] for p in wired_pins if p in nets and nets[p] != "0"})
     vec_exprs = [f"v({n})" for n in target_nodes]
 
     sp = export_spice(session, models_catalog=models_catalog)
-    base_deck = sp["netlist"].replace(".END", "").rstrip()
+    base_deck = _strip_spice_end(sp["netlist"])
 
     with tempfile.TemporaryDirectory(prefix="ewb_tran_") as tmpdir:
         out_dat = pathlib.Path(tmpdir) / "tran.dat"
@@ -690,7 +745,7 @@ def simulate_transient(
             "rms": round(rms, 6),
         }
 
-    return {
+    res_out: dict[str, Any] = {
         "analysis": "transient",
         "engine": "ngspice",
         "x_label": "Time (s)",
@@ -699,3 +754,6 @@ def simulate_transient(
         "stats": stats,
         "warnings": sp["warnings"],
     }
+    if scope_channels:
+        res_out["oscilloscope_channels"] = scope_channels
+    return res_out

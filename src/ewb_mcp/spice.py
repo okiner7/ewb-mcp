@@ -13,6 +13,7 @@ from ewb_mcp.catalog import (
     format_spice_number,
     parse_eng_value,
 )
+from ewb_mcp.instruments import decode_all_inst_settings
 from ewb_mcp.session import CircuitSession, SessionManager
 
 
@@ -210,16 +211,37 @@ def export_spice(
             lines.append(f"{_spice_ref('R', el.ref_id)}_A {n0} {nw} {format_spice_number(total_r * pct)}")
             lines.append(f"{_spice_ref('R', el.ref_id)}_B {nw} {n1} {format_spice_number(total_r * (1.0 - pct))}")
         elif t == "function_generator":
-            fg = session.instrument_settings.get("function_generator", {})
-            amp = float(fg.get("Amp", 10.0))
-            freq = float(fg.get("Freq", 1000.0))
-            offset = float(fg.get("Offset", 0.0))
+            fg_dec = decode_all_inst_settings(session.template_tree).get("function_generator", {})
+            fg_legacy = session.instrument_settings.get("function_generator", {})
+            waveform = str(fg_dec.get("waveform") or fg_legacy.get("waveform") or fg_legacy.get("Wave") or "sine").lower()
+            amp = float(fg_dec.get("amplitude_v", fg_legacy.get("Amp", 10.0)))
+            freq = max(1e-6, float(fg_dec.get("frequency_hz", fg_legacy.get("Freq", 1000.0))))
+            offset = float(fg_dec.get("offset_v", fg_legacy.get("Offset", 0.0)))
+            duty = max(1.0, min(99.0, float(fg_dec.get("duty_cycle_pct", 50.0))))
+            period = 1.0 / freq
+
+            def _fg_expr(sign: float) -> str:
+                a = amp * sign
+                o = offset * sign
+                ac_mag = abs(amp) / math.sqrt(2.0)
+                if waveform == "square":
+                    tr = period * 1e-3
+                    pw = max(tr, period * (duty / 100.0) - tr)
+                    return f"PULSE({o - a:g} {o + a:g} 0 {tr:g} {tr:g} {pw:g} {period:g}) AC {ac_mag:g}"
+                if waveform == "triangle":
+                    tr = max(period * 1e-4, period * (duty / 100.0))
+                    tf = max(period * 1e-4, period - tr)
+                    return f"PULSE({o - a:g} {o + a:g} 0 {tr:g} {tf:g} 0 {period:g}) AC {ac_mag:g}"
+                return f"SIN({o:g} {a:g} {freq:g}) AC {ac_mag:g}"
+
             # EWB Function Generator pinout: 0='-', 1='COM', 2='+'
-            np_net, ncom = pin_net(el.ref_id, 2), pin_net(el.ref_id, 1)
-            lines.append(
-                f"{_spice_ref('V', el.ref_id)} {np_net} {ncom} "
-                f"SIN({offset:g} {amp:g} {freq:g}) AC {amp / math.sqrt(2.0):g}"
-            )
+            nneg = nets.get((el.ref_id, 0))
+            ncom = pin_net(el.ref_id, 1)
+            np_net = nets.get((el.ref_id, 2))
+            if np_net is not None or nneg is None:
+                lines.append(f"{_spice_ref('V', el.ref_id)} {np_net or pin_net(el.ref_id, 2)} {ncom} {_fg_expr(1.0)}")
+            if nneg is not None and nneg != ncom:
+                lines.append(f"{_spice_ref('V', el.ref_id)}_NEG {nneg} {ncom} {_fg_expr(-1.0)}")
         elif el.element_kind == "Instrument":
             spec = el.spec
             pin_map = {

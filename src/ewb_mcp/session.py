@@ -91,6 +91,13 @@ class ElementInstance:
             for p in spec.pins:
                 if p.name.lower() == pin_s.lower():
                     return p
+            # Friendly pin aliases (e.g. 'A'/'K' -> 'anode'/'cathode', 'gnd' -> 'G')
+            alias_map = {"a": "anode", "k": "cathode", "c": "cathode"}
+            mapped = alias_map.get(pin_s.lower())
+            if mapped:
+                for p in spec.pins:
+                    if p.name.lower() == mapped:
+                        return p
         if pin_s.isdigit():
             return self.resolve_pin(int(pin_s))
         if spec and spec.pins:

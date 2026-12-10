@@ -118,6 +118,72 @@ _EXACT_PINS: dict[str, dict[int, dict[int, tuple[int, int, int]]]] = {
             2: (60, 20, DIR_RIGHT),
         },
     },
+    "jfet_n": {
+        0: {0: (30, 55, DIR_UP), 1: (0, 25, DIR_LEFT), 2: (30, -5, DIR_DOWN)},
+    },
+    "jfet_p": {
+        0: {0: (30, -5, DIR_DOWN), 1: (0, 25, DIR_LEFT), 2: (30, 55, DIR_UP)},
+    },
+    "mosfet_n": {
+        0: {0: (30, 55, DIR_UP), 1: (0, 25, DIR_LEFT), 2: (30, -5, DIR_DOWN)},
+    },
+    "mosfet_p": {
+        0: {0: (30, -5, DIR_DOWN), 1: (0, 25, DIR_LEFT), 2: (30, 55, DIR_UP)},
+    },
+    "potentiometer": {
+        # Verified directly from EWB512 samples (ANALOG:pot, rot=0)
+        0: {0: (0, 5, DIR_LEFT), 1: (60, 5, DIR_RIGHT), 2: (40, 25, DIR_UP)},
+    },
+    "transformer": {
+        # Verified directly from EWB512 samples (PartNum 14, rot=0)
+        0: {0: (0, 35, DIR_LEFT), 1: (0, -5, DIR_LEFT), 2: (40, 35, DIR_RIGHT), 3: (40, -5, DIR_RIGHT)},
+    },
+    "switch": {
+        # Verified directly from EWB512 samples (PartNum 38, rot=0)
+        0: {0: (0, 15, DIR_LEFT), 1: (50, 5, DIR_RIGHT), 2: (50, 25, DIR_RIGHT)},
+    },
+    "voltmeter": {
+        # Verified directly from EWB512 samples (PartNum 13, rot=0)
+        0: {0: (60, -5, DIR_DOWN), 1: (60, 55, DIR_UP)},
+    },
+    "ammeter": {
+        # Verified directly from EWB512 samples (PartNum 12, rot=0)
+        0: {0: (140, 15, DIR_RIGHT), 1: (0, 15, DIR_LEFT)},
+    },
+    "and2": {
+        0: {0: (0, 25, DIR_LEFT), 1: (0, 5, DIR_LEFT), 2: (60, 15, DIR_RIGHT)},
+    },
+    "nand2": {
+        0: {0: (0, 25, DIR_LEFT), 1: (0, 5, DIR_LEFT), 2: (60, 15, DIR_RIGHT)},
+    },
+    "or2": {
+        0: {0: (0, 25, DIR_LEFT), 1: (0, 5, DIR_LEFT), 2: (60, 15, DIR_RIGHT)},
+    },
+    "nor2": {
+        0: {0: (0, 25, DIR_LEFT), 1: (0, 5, DIR_LEFT), 2: (60, 15, DIR_RIGHT)},
+    },
+    "xor2": {
+        0: {0: (0, 25, DIR_LEFT), 1: (0, 5, DIR_LEFT), 2: (60, 15, DIR_RIGHT)},
+    },
+    "xnor2": {
+        0: {0: (0, 25, DIR_LEFT), 1: (0, 5, DIR_LEFT), 2: (60, 15, DIR_RIGHT)},
+    },
+    "not": {
+        0: {0: (0, 15, DIR_LEFT), 1: (40, 15, DIR_RIGHT)},
+    },
+    "timer_555": {
+        # Verified directly from EWB512 samples (ANALOG:555, rot=0)
+        0: {
+            0: (0, 45, DIR_LEFT),
+            1: (0, 35, DIR_LEFT),
+            2: (0, 25, DIR_LEFT),
+            3: (0, 15, DIR_LEFT),
+            4: (90, 15, DIR_RIGHT),
+            5: (90, 25, DIR_RIGHT),
+            6: (90, 35, DIR_RIGHT),
+            7: (90, 45, DIR_RIGHT),
+        },
+    },
     "function_generator": {
         # Verified visually at 100% zoom in EWB 5.12: p0(-)=(10,-4), p1(COM)=(28,-4), p2(+)=(46,-4)
         0: {
@@ -162,6 +228,23 @@ _BODY_BOXES: dict[str, dict[int, tuple[int, int, int, int]]] = {
     "ac_voltage": {0: (4, 4, 36, 36)},
     "bjt_npn": {0: (4, 4, 42, 46)},
     "bjt_pnp": {0: (4, 4, 42, 46)},
+    "jfet_n": {0: (4, 4, 42, 46)},
+    "jfet_p": {0: (4, 4, 42, 46)},
+    "mosfet_n": {0: (4, 4, 42, 46)},
+    "mosfet_p": {0: (4, 4, 42, 46)},
+    "potentiometer": {0: (8, -4, 52, 22)},
+    "transformer": {0: (4, 0, 36, 36)},
+    "switch": {0: (6, 2, 44, 28)},
+    "voltmeter": {0: (10, 4, 110, 46)},
+    "ammeter": {0: (10, 4, 130, 36)},
+    "and2": {0: (6, 0, 54, 30)},
+    "nand2": {0: (6, 0, 54, 30)},
+    "or2": {0: (6, 0, 54, 30)},
+    "nor2": {0: (6, 0, 54, 30)},
+    "xor2": {0: (6, 0, 54, 30)},
+    "xnor2": {0: (6, 0, 54, 30)},
+    "not": {0: (6, 4, 34, 26)},
+    "timer_555": {0: (6, 8, 84, 52)},
     "ground": {0: (6, 0, 34, 26)},
     "function_generator": {0: (-2, 0, 38, 28)},
     "bode_plotter": {0: (-2, 0, 62, 28)},

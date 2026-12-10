@@ -61,6 +61,10 @@ from ewb_mcp.spice import (
     export_spice as _export_spice,
     import_spice as _import_spice,
 )
+from ewb_mcp.templates import (
+    create_from_template as _create_from_template,
+    list_templates as _list_templates,
+)
 from ewb_mcp.wine_launcher import WineConfig, WindowMode, run_doctor
 
 
@@ -605,6 +609,34 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
         """Remove the wire between two specified pins."""
         n = rt.sessions.get(session_id).disconnect_pins(from_ref, from_pin, to_ref, to_pin)
         return {"removed_wires": n}
+
+    @mcp.tool()
+    def list_templates() -> list[dict[str, Any]]:
+        """List built-in parameterized, cleanly routed circuit templates (rc_lowpass, rlc_bandpass, ce_amplifier, colpitts_oscillator, opamp_inverting, bridge_rectifier)."""
+        return _list_templates()
+
+    @mcp.tool()
+    def create_from_template(
+        template_id: str,
+        params: dict[str, Any] | None = None,
+        name: str | None = None,
+        session_id: str | None = None,
+        open_instrument_windows: bool = False,
+        show_labels: bool = False,
+    ) -> dict[str, Any]:
+        """Instantiate a parameterized classic circuit template into a new editable session (override defaults via `params`, e.g. {'r': '2.2k', 'c': '47nF'})."""
+        sess = _create_from_template(
+            rt.sessions,
+            template_id=template_id,
+            params=params,
+            name=name,
+            session_id=session_id,
+            open_instrument_windows=open_instrument_windows,
+            show_labels=show_labels,
+        )
+        summary = sess.to_summary()
+        summary["valid"] = bool(summary.get("validation", {}).get("valid", True))
+        return summary
 
     @mcp.tool()
     def build_circuit(

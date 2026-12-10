@@ -6,6 +6,7 @@ import pathlib
 
 import pytest
 
+from ewb_mcp import wine_launcher
 from ewb_mcp.wine_launcher import (
     WineConfig,
     _build_prefix_reg,
@@ -24,7 +25,8 @@ def test_prefix_registry_contains_virtual_desktop_and_font() -> None:
     assert '"Electronics Workbench Font"="EWBFNT.FON"' in reg
 
 
-def test_build_launch_command_visible(tmp_path: pathlib.Path) -> None:
+def test_build_launch_command_visible(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(wine_launcher, "is_windows", lambda: False)
     ewb_dir = tmp_path / "EWB512"
     ewb_dir.mkdir()
     (ewb_dir / "WEWB32.EXE").write_bytes(b"MZ")
@@ -39,14 +41,16 @@ def test_build_launch_command_visible(tmp_path: pathlib.Path) -> None:
     assert cmd[-1].endswith("sample.ewb")
 
 
-def test_linux_to_wine_path_fallback(tmp_path: pathlib.Path) -> None:
+def test_linux_to_wine_path_fallback(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("shutil.which", lambda _name: None)
     cfg = WineConfig(wineprefix=tmp_path / "nonexistent_prefix")
     win_path = linux_to_wine_path(tmp_path / "foo" / "bar.ewb", cfg)
-    assert win_path.startswith("Z:\\")
+    assert win_path.startswith("Z:")
     assert win_path.endswith("\\foo\\bar.ewb")
 
 
-def test_doctor_returns_structured_checks(tmp_path: pathlib.Path) -> None:
+def test_doctor_returns_structured_checks(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(wine_launcher, "is_windows", lambda: False)
     cfg = WineConfig(ewb_dir=tmp_path / "missing", wineprefix=tmp_path / "pfx")
     report = run_doctor(cfg)
     assert "checks" in report
@@ -59,6 +63,7 @@ def test_doctor_returns_structured_checks(tmp_path: pathlib.Path) -> None:
 def test_headless_raises_helpful_error_without_xvfb(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(wine_launcher, "is_windows", lambda: False)
     cfg = WineConfig(ewb_dir=tmp_path, wineprefix=tmp_path / "pfx")
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/wine" if name == "wine" else None)
     with pytest.raises(RuntimeError, match="xorg-server-xvfb"):

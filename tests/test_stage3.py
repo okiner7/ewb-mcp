@@ -158,6 +158,7 @@ def test_transient_graceful_error_without_ngspice(monkeypatch: pytest.MonkeyPatc
 def test_gui_controller_hyprland_window_and_screenshot_mock(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr("ewb_mcp.gui_controller.is_windows", lambda: False)
     fake_clients = [
         {
             "address": "0x55aa1234",

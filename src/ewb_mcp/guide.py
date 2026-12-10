@@ -36,6 +36,7 @@ SERVER_INSTRUCTIONS = """\
 Electronics Workbench 5.12 (EWB) MCP Server.
 
 Standard workflow:
+  - Instant classic templates: list_templates() -> create_from_template("rc_lowpass"|"rlc_bandpass"|"ce_amplifier"|"colpitts_oscillator"|"opamp_inverting"|"bridge_rectifier", params={...})
   - Fast 1-call build: build_circuit(name=..., elements=[...], aligns=[...], wires=[...], instrument_configs=..., open_windows=...)
   - Or step-by-step: create_session() -> add_component() / add_instrument() -> align_pin() -> connect_pins() -> validate_circuit()
   - Verify & save: render_preview() / simulate_*() / save_circuit() (auto-embeds real `Circuit.Models` for WEWB32.EXE!)
@@ -168,7 +169,7 @@ Pin arguments to `connect_pins` and `align_pin` accept **either pin name** (reco
 | `resistor` | `0: "1"`, `1: "2"` | Values: `"1k"`, `"4.7k"`, `"100"`, `"1.5Meg"` |
 | `capacitor` | `0: "1"`, `1: "2"` | Values: `"23pF"`, `"100nF"`, `"10uF"` |
 | `inductor` | `0: "1"`, `1: "2"` | Native EWB scale is `uH`, `mH`, `H` (e.g. `"120uH"`, `"1mH"`) |
-| `potentiometer` | `0: "1"`, `1: "wiper"`, `2: "2"` | Value = total resistance |
+| `potentiometer` | `0: "1"`, `1: "2"`, `2: "wiper"` | Value = total resistance (`0` left, `1` right, `2` top wiper) |
 | `dc_voltage` | `0: "+"`, `1: "-"` | Upright (`rot=0`): `+` top, `-` bottom. Values: `"9V"`, `"12V"` |
 | `ac_voltage` | `0: "+"`, `1: "-"` | Pass `value="1V"`, `freq="1kHz"`, optional `phase=0` |
 | `dc_current` / `ac_current` | `0: "+"`, `1: "-"` | Values: `"1mA"`, `"10uA"` |
@@ -182,7 +183,7 @@ Pin arguments to `connect_pins` and `align_pin` accept **either pin name** (reco
 | :--- | :--- | :--- |
 | `bjt_npn` | `0: "B"`, `1: "C"`, `2: "E"` | `B` left `(0,25)`, `C` top `(30,55)`, `E` bottom `(30,-5)` |
 | `bjt_pnp` | `0: "B"`, `1: "C"`, `2: "E"` | `B` left `(0,25)`, `C` bottom `(30,-5)`, `E` top `(30,55)` |
-| `diode`, `zener`, `led` | `0: "A"`, `1: "K"` | `A` left `(0,15)`, `K` right `(50,15)` |
+| `diode`, `zener`, `led` | `0: "anode"` (alias `"A"`), `1: "cathode"` (alias `"K"`) | `anode` left `(0,15)`, `cathode` right `(50,15)` |
 | `mosfet_n`, `mosfet_p` | `0: "G"`, `1: "D"`, `2: "S"` | Gate, Drain, Source |
 | `opamp` | `0: "-"`, `1: "+"`, `2: "OUT"` | `-` left-bottom `(0,10)`, `+` left-top `(0,30)`, `OUT` right `(60,20)` |
 
@@ -232,10 +233,10 @@ _SIMULATION_MD = """\
   Sweeps a DC source (e.g. `source_ref="V1"`, `start=0`, `stop=12`, `step=0.5`). Pass `plot_path="/path/sweep.png"` (or `.svg`) to render a waveform chart.
 - **`simulate_ac_bode(session_id, start_hz=10, stop_hz=1e6, points_per_decade=20, output_node?, input_node?, plot_path?, engine="auto")`**
   Sweeps frequency logarithmically and returns `frequencies_hz`, `magnitude_db`, `phase_deg`, `peak_gain_db`, `cutoff_3db_hz`.
-  - **Important:** Requires an `ac_voltage` (or `ac_current`) source for small-signal AC excitation (`bode_plotter` alone is passive).
+  - **Auto-probe detection:** if a `bode_plotter` is wired (`IN+`, `OUT+`), `input_node` and `output_node` are detected automatically; `function_generator` (`configure_funcgen`) or `ac_voltage` both provide AC excitation!
   - Pass `plot_path="/path/bode.png"` (or `.svg`) for a dual-pane Magnitude (dB) + Phase (deg) plot.
 - **`simulate_transient(session_id, stop_time, step_time?, nodes?, plot_path?)`**
-  Runs time-domain simulation in `ngspice` (e.g. `stop_time="5ms"`, `step_time="10us"`). Returns per-node statistics (`min`, `max`, `vpp`, `rms`, `mean`) plus optional SVG/PNG waveform plot.
+  Runs time-domain simulation in `ngspice` (e.g. `stop_time="5ms"`, `step_time="10us"`). Automatically probes `Oscilloscope` channels `A`/`B` when wired and supports `configure_funcgen` `sine`, `square` (exact duty cycle), and `triangle` waveforms! Returns per-node statistics (`min`, `max`, `vpp`, `rms`, `mean`) plus optional SVG/PNG waveform plot.
 
 ## 4. Debugging with SPICE
 - Call `export_spice(session_id, include_models=True)` to inspect the exact generated `.cir` netlist and verify pin ordering and model bindings.
