@@ -4,7 +4,7 @@ Native `.ewb` file codec, Wine Virtual Desktop launcher (for Hyprland/Wayland), 
 
 > **Note:** Proprietary Electronics Workbench 5.12 binaries (`WEWB32.EXE`, DLLs, models) and Wine prefixes are **not** included in this repository. Point `EWB_DIR` to your local `EWB512` folder.
 
-## Stage 1 & Stage 2 Status (Completed)
+## Project Status (Stages 1–3 Completed)
 
 - **Stage 1 — Native `.ewb` codec & Wine Virtual Desktop launcher:**
   - `ewb_mcp.codec` (`ewb-codec`): full encode/decode for `EncryptionType 0/1/2` (plaintext, rolling XOR, PKWARE DCL + XOR-CRC32), verified on all 102 EWB 5.12 sample files.
@@ -14,7 +14,11 @@ Native `.ewb` file codec, Wine Virtual Desktop launcher (for Hyprland/Wayland), 
   - `ewb_mcp.catalog`: built-in `Comp` (`PartNum 0..39`), virtual `Instrument` (`PartNum 2..8`), `ExtComp` (`DIGITAL:*`, `ANALOG:*`, `CHIP:*`), SI engineering value parser, plus `MODELS/` (171 `.LIB` files) and `CIRCUITS/` indexers.
   - `ewb_mcp.session`: stateful step-by-step workbench API (`create_session`, `open_circuit`, `add_component`, `add_instrument`, `configure_instrument`, `set_value`, `move_component`, `remove_element`, `connect_pins`, `disconnect_pins`, `validate`, `save`).
   - `ewb_mcp.spice`: bidirectional SPICE3/ngspice `.cir` export & import with automatic model lookup from `MODELS/`.
-  - `ewb_mcp.renderer`: instant zero-dependency SVG schematic preview renderer (with optional PNG export).
+  - `ewb_mcp.renderer`: instant zero-dependency SVG schematic preview renderer (and PNG via `rsvg-convert`/`magick`).
+- **Stage 3 — Simulation Engine, Waveform/Bode Plots & Live Wine EWB GUI Control:**
+  - `ewb_mcp.simulator`: dual-engine simulation (`ngspice -b` + built-in Modified Nodal Analysis linear solver fallback) for DC OP (with automatic voltmeter/ammeter/multimeter readings), DC Sweep, AC / Bode response (with automatic −3 dB cutoff detection), and Transient analysis.
+  - `ewb_mcp.plotter`: crisp dual-pane Bode & multi-trace waveform plot generator (SVG + PNG via `rsvg-convert`/`magick`).
+  - `ewb_mcp.gui_controller`: live Wine EWB 5.12 window controller for Hyprland (`hyprctl dispatch sendshortcut`, `grim -g` window screenshots) and headless Xvfb (`import -window root`).
 
 ## Quick Start
 
@@ -59,5 +63,5 @@ windowrulev2 = center, class:^(explorer\.exe)$, title:^(EWB512 - Wine desktop)$
 
 - **Stage 1 (done):** `.ewb` format reverse-engineering & codec + Wine Virtual Desktop launcher.
 - **Stage 2 (done):** `.ewb` AST parser/serializer, component/instrument/model catalog (`MODELS/`), stateful workbench sessions, SPICE `.cir` bridge, and SVG preview renderer.
-- **Stage 3 (next):** `ngspice` DC/AC/Transient/Bode runner + live Wine EWB GUI controller & screenshots.
-- **Stage 4:** FastMCP server (`stdio` + `--http`) and Antigravity / Claude Desktop / Cursor integration.
+- **Stage 3 (done):** `ngspice` + built-in MNA DC/AC/Bode/Transient simulator, SVG/PNG plot generator, and live Wine EWB GUI controller & screenshots.
+- **Stage 4 (next):** FastMCP server (`stdio` + `--http`) and Antigravity / Claude Desktop / Cursor integration.
