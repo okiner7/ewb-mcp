@@ -21,7 +21,63 @@ import sys
 import tempfile
 from typing import Literal
 
-DEFAULT_EWB_DIR = pathlib.Path("/home/vinio666/Projects/EWB512")
+def is_windows() -> bool:
+    """Return True when running natively on Windows."""
+    return sys.platform.startswith("win")
+
+
+def find_default_ewb_dir() -> pathlib.Path:
+    """Auto-detect Electronics Workbench 5.12 installation directory across Windows & Linux."""
+    env_dir = os.environ.get("EWB_DIR")
+    if env_dir:
+        return pathlib.Path(env_dir).expanduser()
+
+    home = pathlib.Path.home()
+    if is_windows():
+        candidates = [
+            pathlib.Path("C:/EWB512"),
+            pathlib.Path("C:/Program Files (x86)/EWB512"),
+            pathlib.Path("C:/Program Files/EWB512"),
+            home / "EWB512",
+            home / "Projects" / "EWB512",
+            home / "Desktop" / "EWB512",
+        ]
+    else:
+        candidates = [
+            home / "Projects" / "EWB512",
+            home / "EWB512",
+            pathlib.Path("/opt/EWB512"),
+        ]
+    for cand in candidates:
+        if (cand / "WEWB32.EXE").exists() or (cand / "wewb32.exe").exists():
+            return cand
+    return candidates[0]
+
+
+def find_ngspice() -> str | None:
+    """Locate `ngspice` / `ngspice_con.exe` on PATH, `NGSPICE_BIN`, or standard Windows install paths."""
+    env_bin = os.environ.get("NGSPICE_BIN")
+    if env_bin and pathlib.Path(env_bin).expanduser().exists():
+        return str(pathlib.Path(env_bin).expanduser())
+    for name in ("ngspice_con", "ngspice"):
+        found = shutil.which(name)
+        if found:
+            return found
+    if is_windows():
+        for cand in (
+            pathlib.Path("C:/Program Files/ngspice/bin/ngspice_con.exe"),
+            pathlib.Path("C:/Program Files/ngspice/bin/ngspice.exe"),
+            pathlib.Path("C:/Spice64/bin/ngspice_con.exe"),
+            pathlib.Path("C:/Spice64/bin/ngspice.exe"),
+            pathlib.Path("C:/ngspice/bin/ngspice_con.exe"),
+            pathlib.Path("C:/ngspice/bin/ngspice.exe"),
+        ):
+            if cand.exists():
+                return str(cand)
+    return None
+
+
+DEFAULT_EWB_DIR = find_default_ewb_dir()
 DEFAULT_PREFIX_DIR = pathlib.Path.home() / ".local" / "share" / "ewb-mcp" / "wineprefix"
 DEFAULT_DESKTOP_NAME = "EWB512"
 DEFAULT_RESOLUTION = "1280x960"
@@ -32,7 +88,7 @@ WindowMode = Literal["visible", "headless"]
 
 @dataclasses.dataclass
 class WineConfig:
-    ewb_dir: pathlib.Path = DEFAULT_EWB_DIR
+    ewb_dir: pathlib.Path = dataclasses.field(default_factory=find_default_ewb_dir)
     wineprefix: pathlib.Path = DEFAULT_PREFIX_DIR
     desktop_name: str = DEFAULT_DESKTOP_NAME
     resolution: str = DEFAULT_RESOLUTION
@@ -40,7 +96,7 @@ class WineConfig:
 
     @classmethod
     def from_env(cls) -> WineConfig:
-        ewb_dir = pathlib.Path(os.environ.get("EWB_DIR", str(DEFAULT_EWB_DIR))).expanduser()
+        ewb_dir = find_default_ewb_dir()
         prefix = pathlib.Path(
             os.environ.get("EWB_WINEPREFIX", str(DEFAULT_PREFIX_DIR))
         ).expanduser()
@@ -168,7 +224,13 @@ def build_launch_command(
     circuit_path: pathlib.Path | None = None,
     mode: WindowMode = "visible",
 ) -> list[str]:
-    """Build the command vector to launch EWB 5.12 in a Wine Virtual Desktop."""
+    """Build the command vector to launch EWB 5.12 (native WEWB32.EXE on Windows, Wine Virtual Desktop on Linux)."""
+    if is_windows():
+        cmd = [str(cfg.wewb_exe)]
+        if circuit_path is not None:
+            cmd.append(str(circuit_path.expanduser().resolve()))
+        return cmd
+
     wine = shutil.which("wine") or "wine"
     wewb_win = linux_to_wine_path(cfg.wewb_exe, cfg)
     cmd = [
@@ -199,32 +261,77 @@ def launch_ewb(
     mode: WindowMode = "visible",
     wait: bool = False,
 ) -> subprocess.Popen[bytes]:
-    """Launch EWB 5.12 inside the dedicated Wine Virtual Desktop."""
+    """Launch EWB 5.12 (natively on Windows, or inside the dedicated Wine Virtual Desktop on Linux)."""
     if not cfg.wewb_exe.exists():
         raise FileNotFoundError(f"WEWB32.EXE not found at {cfg.wewb_exe}")
     if circuit_path is not None and not circuit_path.exists():
         raise FileNotFoundError(f"Circuit file not found: {circuit_path}")
 
-    ensure_prefix(cfg)
-    cmd = build_launch_command(cfg, circuit_path=circuit_path, mode=mode)
-    env = cfg.base_env()
-
-    proc = subprocess.Popen(cmd, cwd=str(cfg.ewb_dir), env=env)
+    if is_windows():
+        cmd = build_launch_command(cfg, circuit_path=circuit_path, mode=mode)
+        proc = subprocess.Popen(cmd, cwd=str(cfg.ewb_dir))
+    else:
+        ensure_prefix(cfg)
+        cmd = build_launch_command(cfg, circuit_path=circuit_path, mode=mode)
+        env = cfg.base_env()
+        proc = subprocess.Popen(cmd, cwd=str(cfg.ewb_dir), env=env)
     if wait:
         proc.wait()
     return proc
 
 
 def run_doctor(cfg: WineConfig) -> dict[str, object]:
-    """Inspect system environment and return diagnostic status report."""
+    """Inspect system environment and return OS-aware diagnostic status report."""
     checks: list[tuple[str, bool, str]] = []
 
-    wine = shutil.which("wine")
-    checks.append(("wine", bool(wine), wine or "MISSING -> sudo pacman -S wine"))
+    try:
+        import PIL  # type: ignore[import-untyped]
+        pil_ok = True
+        pil_detail = f"Pillow {getattr(PIL, '__version__', 'installed')}"
+    except ImportError:
+        pil_ok = False
+        pil_detail = "MISSING -> pip install pillow"
 
     wewb_ok = cfg.wewb_exe.exists()
+    models_ok = (cfg.ewb_dir / "MODELS").is_dir()
+    ngspice = find_ngspice()
+
+    if is_windows():
+        checks.append(
+            ("EWB512 WEWB32.EXE", wewb_ok, str(cfg.wewb_exe) if wewb_ok else f"MISSING at {cfg.wewb_exe} (set EWB_DIR)")
+        )
+        checks.append(
+            ("EWB512 MODELS/", models_ok, str(cfg.ewb_dir / "MODELS") if models_ok else "MISSING MODELS/ folder")
+        )
+        checks.append(("Pillow (screenshots & cropping)", pil_ok, pil_detail))
+        try:
+            import ctypes
+            has_win32 = hasattr(ctypes, "windll")
+        except Exception:
+            has_win32 = False
+        checks.append(
+            ("Win32 GUI API (user32/gdi32)", has_win32, "Native Windows GUI control ready" if has_win32 else "Unavailable")
+        )
+        checks.append(
+            (
+                "ngspice (optional, nonlinear/transient)",
+                bool(ngspice),
+                ngspice or "Not installed -> download ngspice for Windows and add bin/ to PATH (or set NGSPICE_BIN)",
+            )
+        )
+        return {
+            "platform": sys.platform,
+            "ewb_dir": str(cfg.ewb_dir),
+            "wineprefix": None,
+            "resolution": cfg.resolution,
+            "checks": [{"name": n, "ok": ok, "detail": d} for n, ok, d in checks],
+        }
+
+    wine = shutil.which("wine")
+    checks.append(("wine", bool(wine), wine or "MISSING -> sudo pacman -S wine (or apt install wine)"))
+
     checks.append(
-        ("EWB512 WEWB32.EXE", wewb_ok, str(cfg.wewb_exe) if wewb_ok else f"MISSING at {cfg.wewb_exe}")
+        ("EWB512 WEWB32.EXE", wewb_ok, str(cfg.wewb_exe) if wewb_ok else f"MISSING at {cfg.wewb_exe} (set EWB_DIR)")
     )
 
     font_ok = cfg.font_file.exists()
@@ -237,16 +344,17 @@ def run_doctor(cfg: WineConfig) -> dict[str, object]:
         (
             "Dedicated Wine prefix",
             prefix_ok,
-            str(cfg.wineprefix) if prefix_ok else f"Not initialized yet -> run `ewb-launch setup`",
+            str(cfg.wineprefix) if prefix_ok else "Not initialized yet -> run `ewb-launch setup`",
         )
     )
 
-    ngspice = shutil.which("ngspice")
+    checks.append(("Pillow (screenshots & cropping)", pil_ok, pil_detail))
+
     checks.append(
         (
-            "ngspice (optional, Stage 3)",
+            "ngspice (optional, nonlinear/transient)",
             bool(ngspice),
-            ngspice or "Not installed -> sudo pacman -S ngspice",
+            ngspice or "Not installed -> sudo pacman -S ngspice (or apt install ngspice)",
         )
     )
 
@@ -255,7 +363,7 @@ def run_doctor(cfg: WineConfig) -> dict[str, object]:
         (
             "xvfb-run (optional, headless mode)",
             bool(xvfb),
-            xvfb or "Not installed -> sudo pacman -S xorg-server-xvfb",
+            xvfb or "Not installed -> sudo pacman -S xorg-server-xvfb (or apt install xvfb)",
         )
     )
 
@@ -265,6 +373,7 @@ def run_doctor(cfg: WineConfig) -> dict[str, object]:
     checks.append(("grim", bool(grim), grim or "Not installed -> sudo pacman -S grim"))
 
     return {
+        "platform": sys.platform,
         "ewb_dir": str(cfg.ewb_dir),
         "wineprefix": str(cfg.wineprefix),
         "resolution": cfg.resolution,

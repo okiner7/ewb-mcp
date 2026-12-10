@@ -26,6 +26,7 @@ from typing import Any, Literal
 from ewb_mcp.catalog import FREQ_SCALE, ModelsCatalog, format_spice_number, parse_eng_value
 from ewb_mcp.session import CircuitSession
 from ewb_mcp.spice import export_spice
+from ewb_mcp.wine_launcher import find_ngspice, is_windows
 
 EngineChoice = Literal["auto", "ngspice", "mna"]
 
@@ -38,8 +39,14 @@ class SimulationError(RuntimeError):
     """Raised when circuit simulation cannot complete."""
 
 
+def _ngspice_install_hint() -> str:
+    if is_windows():
+        return "Install ngspice for Windows and add its bin/ folder to PATH (or set NGSPICE_BIN)."
+    return "Install with: sudo pacman -S ngspice (Arch) or sudo apt install ngspice (Debian/Ubuntu)."
+
+
 def ngspice_available() -> bool:
-    return shutil.which("ngspice") is not None
+    return find_ngspice() is not None
 
 
 def _has_nonlinear(session: CircuitSession) -> bool:
@@ -48,31 +55,25 @@ def _has_nonlinear(session: CircuitSession) -> bool:
 
 def _select_engine(session: CircuitSession, engine: EngineChoice, require_ngspice: bool = False) -> str:
     has_ng = ngspice_available()
+    hint = _ngspice_install_hint()
     if engine == "ngspice":
         if not has_ng:
             raise SimulationError(
-                "`ngspice` is not installed. Install with: sudo pacman -S ngspice "
-                "(or pass engine='mna' for linear DC/AC circuits)."
+                f"`ngspice` is not installed. {hint} (Or pass engine='mna' for linear DC/AC circuits.)"
             )
         return "ngspice"
     if engine == "mna":
         if require_ngspice:
-            raise SimulationError(
-                "Transient simulation requires `ngspice`. Install with: sudo pacman -S ngspice"
-            )
+            raise SimulationError(f"Transient simulation requires `ngspice`. {hint}")
         return "mna"
     # engine == "auto"
     if has_ng:
         return "ngspice"
     if require_ngspice:
-        raise SimulationError(
-            "Transient simulation requires `ngspice` (not currently installed). "
-            "Install with: sudo pacman -S ngspice"
-        )
+        raise SimulationError(f"Transient simulation requires `ngspice` (not currently installed). {hint}")
     if _has_nonlinear(session):
         raise SimulationError(
-            "Circuit contains nonlinear semiconductors (diode/BJT/FET) which require `ngspice`. "
-            "Install with: sudo pacman -S ngspice"
+            f"Circuit contains nonlinear semiconductors (diode/BJT/FET) which require `ngspice`. {hint}"
         )
     return "mna"
 
@@ -349,9 +350,9 @@ def _compute_meter_readings(
 # ---------------------------------------------------------------------------
 
 def _run_ngspice_deck(deck: str, timeout_s: float = 20.0) -> tuple[str, str]:
-    ng = shutil.which("ngspice")
+    ng = find_ngspice()
     if not ng:
-        raise SimulationError("`ngspice` not found in PATH. Install with: sudo pacman -S ngspice")
+        raise SimulationError(f"`ngspice` not found in PATH. {_ngspice_install_hint()}")
     with tempfile.TemporaryDirectory(prefix="ewb_ngspice_") as tmpdir:
         cir_path = pathlib.Path(tmpdir) / "circuit.cir"
         cir_path.write_text(deck, encoding="utf-8")

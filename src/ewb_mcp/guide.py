@@ -41,7 +41,7 @@ Standard workflow:
   3. align_pin() / move_component() — snap pins onto straight X/Y rails
   4. connect_pins(..., route=..., waypoints=...) — orthogonal obstacle-aware wiring
   5. validate_circuit() -> render_preview() / simulate_*() / save_circuit()
-  6. Live EWB 5.12 (Linux/Wine): open_in_ewb(mode="headless") -> screenshot_ewb(crop="circuit") -> stop_ewb()
+  6. Live EWB 5.12 (Windows native Win32 or Linux Wine): open_in_ewb(mode="headless") -> screenshot_ewb(crop="circuit") -> stop_ewb()
   7. Floating instrument windows (Oscilloscope, Bode Plotter, Multimeter, FuncGen):
      configure_oscilloscope / configure_bode_plotter / configure_multimeter / configure_funcgen ->
      open_instrument_window() / arrange_instrument_windows() -> screenshot_instrument(crop="instrument"|"circuit")
@@ -245,15 +245,17 @@ _SIMULATION_MD = """\
 
 
 _GUI_MD = """\
-# Live Wine EWB 5.12 GUI Control & Clean Cropped Screenshots
+# Live EWB 5.12 GUI Control & Clean Cropped Screenshots (Windows + Linux)
 
-On Linux, `ewb-mcp` drives real `WEWB32.EXE` inside an isolated Wine Virtual Desktop (`~/.local/share/ewb-mcp/wineprefix`, `1280x960`) so tiling Wayland compositors like Hyprland do not break EWB's floating toolbars.
+`ewb-mcp` drives real `WEWB32.EXE` natively on **Windows 10/11** (Win32 `user32`/`gdi32` + `Pillow`, zero Wine needed) AND on **Linux** inside an isolated Wine Virtual Desktop (`~/.local/share/ewb-mcp/wineprefix`, `1280x960`).
 
 ## 1. `mode="headless"` vs `mode="visible"`
 - **`mode="headless"` (Recommended for automation & screenshots):**
-  Launches EWB inside `Xvfb` (virtual X11 display) and captures via `import`. Works reliably even when the user is on a different Hyprland workspace or monitor, and never steals focus.
+  - **Windows:** launches `WEWB32.EXE` without stealing focus and captures via Win32 `PrintWindow` (works even if occluded by other windows, no Xvfb required).
+  - **Linux:** launches EWB inside `Xvfb` (virtual X11 display), controls simulation via built-in `libX11`+`libXtst`, and captures via `import`. Works regardless of active Hyprland workspace.
 - **`mode="visible"`:**
-  Opens the `EWB512 - Wine desktop` window on the user's Hyprland desktop so the user can see and interact with EWB live. Captures via `grim -g` and sends keys via `hyprctl dispatch sendshortcut`.
+  - **Windows:** restores and brings `WEWB32.EXE` to the foreground at `1280x960`.
+  - **Linux:** opens the `EWB512 - Wine desktop` window on Hyprland (`hyprctl dispatch sendshortcut` + `grim -g`).
 
 ## 2. Clean Cropped Screenshots (`screenshot_ewb`, `run_in_ewb`, `screenshot_instrument`)
 All live screenshot tools support `crop`:
@@ -393,8 +395,9 @@ _PITFALLS_MD = """\
    - To open an Oscilloscope/Bode/Multimeter window automatically on EWB launch, call `open_instrument_window(sid, "oscilloscope")` (and `configure_oscilloscope(...)` for exact timebase/V-div/coupling).
    - Use `screenshot_instrument(..., crop="instrument")` to crop ONLY the floating instrument panel, or `crop="circuit"` (after `arrange_instrument_windows`) to capture the schematic and floating panel cleanly side-by-side without UI chrome.
 
-9. **Platform note (Linux vs Windows)**
-   - Everything except live Wine GUI control (`open_in_ewb`, `run_in_ewb`, `screenshot_ewb`, `send_ewb_shortcut`, `ewb_gui_status`, `stop_ewb`) is pure Python (+ optional `ngspice`) and portable across OSes.
+9. **Cross-platform note (Windows 10/11 & Linux)**
+   - Every tool works on both **Windows 10/11** and **Linux**: `.ewb` codec, session builder, routing, SPICE/MNA simulation, Pillow screenshot cropping, AND live EWB 5.12 GUI control (`open_in_ewb`, `run_in_ewb`, `screenshot_ewb`, `screenshot_instrument`, `send_ewb_shortcut`, `ewb_gui_status`, `stop_ewb`).
+   - Run `doctor()` first to verify `WEWB32.EXE`, `Pillow`, and optional `ngspice` on the current OS.
 """
 
 

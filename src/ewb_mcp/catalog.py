@@ -1116,8 +1116,12 @@ _SUBCKT_HDR_RE = re.compile(r"^\s*\.SUBCKT\s+(\S+)\s*(.*)$", re.I)
 class ModelsCatalog:
     """Indexes all plaintext SPICE `.LIB` model libraries under EWB512/MODELS/."""
 
-    def __init__(self, ewb_dir: str | pathlib.Path = "/home/vinio666/Projects/EWB512") -> None:
-        self.ewb_dir = pathlib.Path(ewb_dir)
+    def __init__(self, ewb_dir: str | pathlib.Path | None = None) -> None:
+        if ewb_dir is None:
+            from ewb_mcp.wine_launcher import find_default_ewb_dir
+            self.ewb_dir = find_default_ewb_dir()
+        else:
+            self.ewb_dir = pathlib.Path(ewb_dir).expanduser()
         self.models_dir = self.ewb_dir / "MODELS"
         self._entries: list[ModelEntry] | None = None
 
@@ -1219,11 +1223,15 @@ class ModelsCatalog:
 
 
 def list_example_circuits(
-    ewb_dir: str | pathlib.Path = "/home/vinio666/Projects/EWB512",
+    ewb_dir: str | pathlib.Path | None = None,
     query: str = "",
 ) -> list[dict[str, object]]:
     """List sample .ewb circuits in EWB512/CIRCUITS and root folder with descriptions."""
-    root = pathlib.Path(ewb_dir)
+    if ewb_dir is None:
+        from ewb_mcp.wine_launcher import find_default_ewb_dir
+        root = find_default_ewb_dir()
+    else:
+        root = pathlib.Path(ewb_dir).expanduser()
     if not root.exists():
         return []
     q = query.strip().lower()

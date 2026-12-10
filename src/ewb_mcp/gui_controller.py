@@ -1,11 +1,13 @@
-"""Live Wine EWB 5.12 GUI controller and window screenshot capture for Hyprland / Xvfb.
+"""Cross-platform live EWB 5.12 GUI controller & screenshot cropper (Windows Win32 + Linux Wine/Hyprland/Xvfb).
 
-Controls EWB 5.12 running inside our isolated Wine Virtual Desktop (`EWB512`):
-  - Visible mode (Hyprland): discovers window geometry via `hyprctl clients -j`,
-    sends shortcuts directly via `hyprctl dispatch sendshortcut`, and captures
-    exact window screenshots via `grim -g`.
-  - Headless mode (Xvfb): runs EWB on a private virtual X display and captures
-    screenshots via ImageMagick `import -window root`.
+Backends:
+  - Windows 10/11 (native): launches `WEWB32.EXE` directly, controls window via Win32 `ctypes`
+    (`user32`/`gdi32`), captures screenshots via `PrintWindow` (works even in `mode="headless"`
+    when occluded by other windows), and crops via `Pillow`.
+  - Linux visible mode (Hyprland): runs `WEWB32.EXE` inside our isolated Wine Virtual Desktop
+    (`EWB512`), controls via `hyprctl dispatch sendshortcut`, and captures via `grim -g`.
+  - Linux headless mode (Xvfb): runs EWB on a private virtual X11 display, injects clicks/keys
+    via built-in `libX11` + `libXtst` (`XTest`), and captures via ImageMagick `import`.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import tempfile
 import time
 from typing import Any, Literal
 
@@ -24,6 +27,7 @@ from ewb_mcp.wine_launcher import (
     WineConfig,
     WindowMode,
     ensure_prefix,
+    is_windows,
     linux_to_wine_path,
 )
 
@@ -31,24 +35,30 @@ CropMode = Literal["circuit", "canvas", "instrument", "full"]
 
 
 def _is_titlebar_pixel(r: int, g: int, b: int) -> bool:
-    """Match Win98 / Wine floating dialog titlebar fill colors (inactive gray or active blue)."""
+    """Match Win98 / Wine / Windows floating dialog titlebar fill colors (inactive gray or active blue)."""
     # Inactive Win98 titlebar: exact (128, 128, 128)
     if r == 128 and g == 128 and b == 128:
         return True
-    # Active Win98/Wine blue titlebar variants (classic #000080, #0a246a, #3a6ea5, #1084d0)
+    # Active Win98/Wine/Windows blue titlebar variants (#000080, #0a246a, #3a6ea5, #1084d0, #0078d7)
     if b >= 100 and b - r >= 60 and b - g >= 30 and r <= 80:
         return True
     return False
 
 
-def detect_floating_instrument_boxes(
-    png_path: pathlib.Path,
-) -> list[tuple[int, int, int, int]]:
-    """Detect Win98 floating instrument dialog bounding boxes `(x0, y0, x1, y1)` in a full EWB screenshot."""
+def _load_rgb_bytes(png_path: pathlib.Path) -> tuple[int, int, bytes] | None:
+    """Load `(width, height, rgb_bytes)` via Pillow (cross-platform), with ImageMagick fallback."""
+    try:
+        from PIL import Image  # type: ignore[import-untyped]
+
+        with Image.open(png_path) as im:
+            rgb = im.convert("RGB")
+            return rgb.width, rgb.height, rgb.tobytes()
+    except Exception:
+        pass
+
     magick = shutil.which("magick") or shutil.which("convert")
     if not magick:
-        return []
-
+        return None
     id_cmd = (
         [magick, "identify", "-format", "%w %h", str(png_path)]
         if magick.endswith("magick")
@@ -56,27 +66,29 @@ def detect_floating_instrument_boxes(
     )
     proc = subprocess.run(id_cmd, capture_output=True, text=True, check=False)
     if proc.returncode != 0 or len(proc.stdout.strip().split()) != 2:
-        return []
+        return None
     w, h = map(int, proc.stdout.strip().split())
+    raw_proc = subprocess.run([magick, str(png_path), "-depth", "8", "rgb:-"], capture_output=True, check=False)
+    if raw_proc.returncode != 0 or len(raw_proc.stdout) < w * h * 3:
+        return None
+    return w, h, raw_proc.stdout
+
+
+def detect_floating_instrument_boxes(
+    png_path: pathlib.Path,
+) -> list[tuple[int, int, int, int]]:
+    """Detect floating instrument dialog bounding boxes `(x0, y0, x1, y1)` in a full EWB screenshot."""
+    loaded = _load_rgb_bytes(png_path)
+    if not loaded:
+        return []
+    w, h, buf = loaded
     if w < 300 or h < 300:
         return []
-
-    raw_proc = subprocess.run(
-        [magick, str(png_path), "-depth", "8", "rgb:-"],
-        capture_output=True,
-        check=False,
-    )
-    if raw_proc.returncode != 0 or len(raw_proc.stdout) < w * h * 3:
-        return []
-    buf = raw_proc.stdout
 
     def px(x: int, y: int) -> tuple[int, int, int]:
         i = (y * w + x) * 3
         return buf[i], buf[i + 1], buf[i + 2]
 
-    # Step 1: Scan for the exact top row of Win98 floating dialog titlebars:
-    # A solid unbroken run of titlebar color (width 150..750px) directly below the 3px Win98 top bevel
-    # (light pixels >= 210 on y-3..y-1) and NOT preceded by titlebar color at y-1.
     y_min = 122
     y_max = h - 60
     x_min = 4
@@ -96,15 +108,12 @@ def detect_floating_instrument_boxes(
                 run_w = run_end - run_start + 1
                 if 150 <= run_w <= 750:
                     mid_x = (run_start + run_end) // 2
-                    # Confirm light Win98 top bevel directly above (y-3..y-1)
                     bevel_ok = all(
                         px(mid_x, y - d)[0] >= 200 and px(mid_x, y - d)[1] >= 200 and px(mid_x, y - d)[2] >= 200
                         for d in (1, 2, 3)
                     )
                     if not bevel_ok:
                         continue
-                    # Confirm titlebar extends ~20-28px tall (measure bottom row of titlebar at mid_x,
-                    # skipping small text letters by checking 3 horizontal probe points)
                     probes = [run_start + int(run_w * f) for f in (0.35, 0.55, 0.75)]
                     t_bot = y
                     for yy in range(y + 1, min(h - 30, y + 32)):
@@ -120,7 +129,6 @@ def detect_floating_instrument_boxes(
                     left_edge = max(0, run_start - 3)
                     right_edge = min(w - 1, run_end + 3)
 
-                    # Trace down to exact outer bottom border (dark 3D shadow (106,106,106)/(64,64,64))
                     span_w = right_edge - left_edge
                     sample_xs = [left_edge + int(span_w * f) for f in (0.12, 0.25, 0.4, 0.55, 0.7, 0.85)]
                     bot_edge = min(h - 22, t_bot + 165)
@@ -144,14 +152,138 @@ def detect_floating_instrument_boxes(
                 x += 1
         y += 2 if found_on_row else 1
 
-    # Deduplicate nearly identical boxes
     dedup: list[tuple[int, int, int, int]] = []
     for box in boxes:
-        if not any(
-            abs(box[0] - o[0]) < 12 and abs(box[1] - o[1]) < 12 for o in dedup
-        ):
+        if not any(abs(box[0] - o[0]) < 12 and abs(box[1] - o[1]) < 12 for o in dedup):
             dedup.append(box)
     return dedup
+
+
+def _erase_wine_leaked_logic_grid(img: Any, dialog_boxes: list[tuple[int, int, int, int]]) -> None:
+    """Erase Wine 11.23's leaked hidden LogicAnalyzer 16-row dotted grid ghost if painted in top-right.
+
+    When hidden `LogicAnalyzer` is parked at `(2500, 2500, 1)`, Wine clamps its leaked GDI dotted grid
+    into the far top-right corner of the MDI canvas (`x >= w - 460, y <= 380`) with no floating dialog
+    frame around it. If no real floating dialog overlaps that corner, detect periodic dotted rows and
+    clean them to white so `crop="circuit"` trims tightly to the actual schematic + open instruments.
+    """
+    from PIL import ImageDraw  # type: ignore[import-untyped]
+
+    cw, ch = img.size
+    if cw < 600 or ch < 350:
+        return
+
+    # Only inspect the parked top-right corner of the cropped canvas
+    rx0 = max(0, cw - 450)
+    ry0 = 0
+    rx1 = cw
+    ry1 = min(ch, 340)
+
+    # Do NOT touch if a real floating dialog overlaps this top-right region
+    for bx0, by0, bx1, by1 in dialog_boxes:
+        if bx1 > rx0 and by0 < ry1:
+            return
+
+    pixels = img.load()
+    dotted_rows: list[tuple[int, int, int]] = []  # (y, first_x, last_x)
+    for y in range(ry0, ry1):
+        dark_xs = [x for x in range(rx0, rx1) if pixels[x, y][0] < 120 and pixels[x, y][1] < 120 and pixels[x, y][2] < 120]
+        if len(dark_xs) >= 40:
+            span = dark_xs[-1] - dark_xs[0]
+            # Periodic dotted line: 40..200 dark pixels distributed across 200..420px width
+            if 200 <= span <= 430 and len(dark_xs) <= int(span * 0.65):
+                dotted_rows.append((y, dark_xs[0], dark_xs[-1]))
+
+    if len(dotted_rows) >= 10:
+        gy0 = max(0, dotted_rows[0][0] - 4)
+        gy1 = min(ch - 1, dotted_rows[-1][0] + 18)
+        gx0 = max(0, min(r[1] for r in dotted_rows) - 4)
+        gx1 = min(cw - 1, max(r[2] for r in dotted_rows) + 4)
+        draw = ImageDraw.Draw(img)
+        draw.rectangle([gx0, gy0, gx1, gy1], fill=(255, 255, 255))
+
+
+def _crop_with_pillow(
+    png_path: pathlib.Path,
+    *,
+    crop: CropMode,
+    padding: int,
+    border: int,
+    instrument_hint_xy: tuple[int, int] | None,
+) -> pathlib.Path:
+    from PIL import Image, ImageChops, ImageOps  # type: ignore[import-untyped]
+
+    try:
+        with Image.open(png_path) as im_raw:
+            img = im_raw.convert("RGB")
+    except Exception:
+        return png_path
+
+    w, h = img.size
+    if w < 300 or h < 300:
+        return png_path
+
+    boxes = detect_floating_instrument_boxes(png_path)
+
+    if crop == "instrument":
+        if not boxes:
+            return _crop_with_pillow(
+                png_path, crop="canvas", padding=padding, border=border, instrument_hint_xy=None
+            )
+        if instrument_hint_xy is not None:
+            hx, hy = instrument_hint_xy
+            target_screen_y_bot = (h - 23) - hy
+            chosen = min(boxes, key=lambda b: abs(b[0] - hx) + abs(b[3] - target_screen_y_bot))
+        else:
+            chosen = max(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+        x0, y0, x1, y1 = chosen
+        cropped = img.crop((x0, y0, min(w, x1 + 1), min(h, y1 + 1)))
+        if padding > 0:
+            cropped = ImageOps.expand(cropped, border=int(padding), fill=(255, 255, 255))
+        if border > 0:
+            cropped = ImageOps.expand(cropped, border=int(border), fill=(17, 17, 17))
+        cropped.save(str(png_path), format="PNG")
+        return png_path
+
+    # Strip EWB 5.12 UI chrome (menus, 2 toolbars, blue MDI titlebar, scrollbars, status bar)
+    left_m = 8
+    top_m = 118
+    right_m = 84
+    bot_m = 84
+    if boxes:
+        max_y1 = max(b[3] for b in boxes)
+        max_x1 = max(b[2] for b in boxes)
+        if max_y1 > h - bot_m:
+            bot_m = max(22, h - max_y1 - 2)
+        if max_x1 > w - right_m:
+            right_m = max(20, w - max_x1 - 2)
+
+    x_end = max(left_m + 100, w - right_m)
+    y_end = max(top_m + 100, h - bot_m)
+    canvas = img.crop((left_m, top_m, x_end, y_end))
+
+    # Translate dialog boxes into canvas coordinates and clean any leaked Wine LogicAnalyzer ghost
+    shifted_boxes = [(b[0] - left_m, b[1] - top_m, b[2] - left_m, b[3] - top_m) for b in boxes]
+    if not is_windows():
+        _erase_wine_leaked_logic_grid(canvas, shifted_boxes)
+
+    if crop == "canvas":
+        canvas.save(str(png_path), format="PNG")
+        return png_path
+
+    # crop == "circuit": tight-trim near-white margins around drawn schematic (+ open dialogs)
+    bg = Image.new("RGB", canvas.size, (255, 255, 255))
+    diff = ImageChops.difference(canvas, bg).convert("L")
+    # Threshold fuzz (~5% = 13/255)
+    mask = diff.point(lambda v: 255 if v > 13 else 0)
+    bbox = mask.getbbox()
+    out_img = canvas.crop(bbox) if bbox else canvas
+    if padding > 0:
+        out_img = ImageOps.expand(out_img, border=int(padding), fill=(255, 255, 255))
+    if border > 0:
+        out_img = ImageOps.expand(out_img, border=int(border), fill=(17, 17, 17))
+    out_img.save(str(png_path), format="PNG")
+    return png_path
 
 
 def crop_ewb_screenshot(
@@ -169,17 +301,28 @@ def crop_ewb_screenshot(
       - "canvas":     strip menus, toolbars, blue title bar, scrollbars, and status bar.
       - "circuit":    strip UI chrome, auto-trim white margins around the drawn schematic (and any
                       open floating instrument windows placed inside the canvas), add padding + border.
-      - "instrument": detect and tightly crop ONLY a floating Win98 instrument dialog (e.g.
-                      Oscilloscope, Bode Plotter, Multimeter, Function Generator).
+      - "instrument": detect and tightly crop ONLY a floating instrument dialog (Oscilloscope,
+                      Bode Plotter, Multimeter, Function Generator, etc.).
     """
     if crop == "full":
         return png_path
 
+    try:
+        import PIL  # noqa: F401  # type: ignore[import-untyped]
+        return _crop_with_pillow(
+            png_path,
+            crop=crop,
+            padding=padding,
+            border=border,
+            instrument_hint_xy=instrument_hint_xy,
+        )
+    except ImportError:
+        pass
+
+    # Fallback: ImageMagick CLI if Pillow is somehow absent
     magick = shutil.which("magick") or shutil.which("convert")
     if not magick:
         return png_path
-
-    # Query pixel dimensions W H
     id_cmd = [magick, "identify", "-format", "%w %h", str(png_path)] if magick.endswith("magick") else ["identify", "-format", "%w %h", str(png_path)]
     proc = subprocess.run(id_cmd, capture_output=True, text=True, check=False)
     if proc.returncode != 0 or len(proc.stdout.strip().split()) != 2:
@@ -187,86 +330,17 @@ def crop_ewb_screenshot(
     w, h = map(int, proc.stdout.strip().split())
     if w < 300 or h < 300:
         return png_path
-
-    if crop == "instrument":
-        boxes = detect_floating_instrument_boxes(png_path)
-        if not boxes:
-            # Fallback to canvas crop if no floating dialog was detected
-            return crop_ewb_screenshot(png_path, crop="canvas", padding=padding, border=border)
-        if instrument_hint_xy is not None:
-            hx, hy = instrument_hint_xy
-            target_screen_y_bot = (h - 23) - hy
-            chosen = min(
-                boxes,
-                key=lambda b: abs(b[0] - hx) + abs(b[3] - target_screen_y_bot),
-            )
-        else:
-            # Pick the largest detected floating dialog
-            chosen = max(boxes, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
-        x0, y0, x1, y1 = chosen
-        bw = max(50, x1 - x0 + 1)
-        bh = max(50, y1 - y0 + 1)
-        tmp_inst = png_path.with_suffix(".inst.png")
-        try:
-            cmd = [
-                magick,
-                str(png_path),
-                "-crop",
-                f"{bw}x{bh}+{x0}+{y0}",
-                "+repage",
-            ]
-            if padding > 0:
-                cmd.extend(["-bordercolor", "white", "-border", f"{int(padding)}x{int(padding)}"])
-            if border > 0:
-                cmd.extend(["-bordercolor", "#111111", "-border", f"{int(border)}x{int(border)}"])
-            cmd.append(str(tmp_inst))
-            subprocess.run(cmd, check=True, capture_output=True)
-            tmp_inst.replace(png_path)
-        finally:
-            tmp_inst.unlink(missing_ok=True)
-        return png_path
-
-    # EWB 5.12 Win98 Virtual Desktop layout chrome margins (verified on 1280x960):
-    #   top ~118px (menu + 2 toolbars + blue MDI circuit title bar)
-    #   bottom ~84px (horizontal scrollbar + status bar + Wine taskbar)
-    #   right ~84px (vertical scrollbar + dark gray MDI right border)
-    #   left ~8px
-    left_m = 8
-    top_m = 118
-    right_m = 84
-    bot_m = 84
-    # If a floating instrument dialog extends closer to the bottom/right edge, preserve it
-    boxes = detect_floating_instrument_boxes(png_path)
-    if boxes:
-        max_y1 = max(b[3] for b in boxes)
-        max_x1 = max(b[2] for b in boxes)
-        if max_y1 > h - bot_m:
-            bot_m = max(22, h - max_y1 - 2)
-        if max_x1 > w - right_m:
-            right_m = max(20, w - max_x1 - 2)
-    cw = max(100, w - left_m - right_m)
-    ch = max(100, h - top_m - bot_m)
-
     tmp_canvas = png_path.with_suffix(".canvas.png")
     try:
         subprocess.run(
-            [magick, str(png_path), "-crop", f"{cw}x{ch}+{left_m}+{top_m}", "+repage", str(tmp_canvas)],
+            [magick, str(png_path), "-crop", f"{w - 92}x{h - 202}+8+118", "+repage", str(tmp_canvas)],
             check=True,
             capture_output=True,
         )
         if crop == "canvas":
             tmp_canvas.replace(png_path)
             return png_path
-
-        # crop == "circuit": tight-trim white margins around drawn circuit, then pad & frame
-        cmd = [
-            magick,
-            str(tmp_canvas),
-            "-fuzz",
-            "5%",
-            "-trim",
-            "+repage",
-        ]
+        cmd = [magick, str(tmp_canvas), "-fuzz", "5%", "-trim", "+repage"]
         if padding > 0:
             cmd.extend(["-bordercolor", "white", "-border", f"{int(padding)}x{int(padding)}"])
         if border > 0:
@@ -274,16 +348,14 @@ def crop_ewb_screenshot(
         cmd.append(str(png_path))
         res = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if res.returncode != 0:
-            # Blank white canvas fallback: keep clean canvas
             tmp_canvas.replace(png_path)
     finally:
         tmp_canvas.unlink(missing_ok=True)
-
     return png_path
 
 
 def _click_xtest(display_name: str, x: int, y: int) -> bool:
-    """Click at `(x, y)` on an Xvfb display via `libX11` + `libXtst` (no external tools required)."""
+    """Click at `(x, y)` on a Linux Xvfb display via `libX11` + `libXtst`."""
     x11_name = ctypes.util.find_library("X11")
     xtst_name = ctypes.util.find_library("Xtst")
     if not x11_name or not xtst_name:
@@ -315,7 +387,7 @@ def _click_xtest(display_name: str, x: int, y: int) -> bool:
 
 
 def _send_xtest_shortcut(display_name: str, mods: str, key: str) -> bool:
-    """Send an X11 keyboard shortcut to an Xvfb display via `libX11` + `libXtst` (zero external deps)."""
+    """Send an X11 keyboard shortcut to an Xvfb display via `libX11` + `libXtst`."""
     x11_name = ctypes.util.find_library("X11")
     xtst_name = ctypes.util.find_library("Xtst")
     if not x11_name or not xtst_name:
@@ -356,7 +428,6 @@ def _send_xtest_shortcut(display_name: str, mods: str, key: str) -> bool:
                     mod_codes.append(kc)
 
         key_norm = key.strip()
-        # XStringToKeysym expects lowercase single letters (e.g. 'g' not 'G' when paired with Ctrl)
         if len(key_norm) == 1 and key_norm.isalpha():
             key_norm = key_norm.lower()
         ks = x11.XStringToKeysym(key_norm.encode("ascii"))
@@ -381,19 +452,16 @@ def _send_xtest_shortcut(display_name: str, mods: str, key: str) -> bool:
 
 
 def _image_is_non_black(png_path: pathlib.Path) -> bool:
-    """Return True once the Xvfb capture has actual painted EWB UI pixels (not solid black)."""
-    magick = shutil.which("magick") or shutil.which("convert")
-    if not magick or not png_path.exists():
+    """Return True once the capture has actual painted EWB UI pixels (not solid black)."""
+    if not png_path.exists():
         return True
-    cmd = (
-        [magick, "identify", "-format", "%[fx:mean]", str(png_path)]
-        if magick.endswith("magick")
-        else ["identify", "-format", "%[fx:mean]", str(png_path)]
-    )
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     try:
-        return float(proc.stdout.strip()) > 0.05
-    except ValueError:
+        from PIL import Image, ImageStat  # type: ignore[import-untyped]
+
+        with Image.open(png_path) as im:
+            stat = ImageStat.Stat(im.convert("L"))
+            return stat.mean[0] > 12.0
+    except Exception:
         return True
 
 
@@ -406,12 +474,7 @@ def find_hyprland_ewb_window(desktop_name: str = "EWB512") -> dict[str, Any] | N
     hyprctl = shutil.which("hyprctl")
     if not hyprctl:
         return None
-    proc = subprocess.run(
-        [hyprctl, "clients", "-j"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    proc = subprocess.run([hyprctl, "clients", "-j"], capture_output=True, text=True, check=False)
     if proc.returncode != 0 or not proc.stdout.strip():
         return None
     try:
@@ -420,13 +483,11 @@ def find_hyprland_ewb_window(desktop_name: str = "EWB512") -> dict[str, Any] | N
         return None
 
     target_lower = desktop_name.lower()
-    # Prefer exact Virtual Desktop title match first
     for c in clients:
         title = str(c.get("title", "")).lower()
         cls = str(c.get("class", "")).lower()
         if target_lower in title and ("wine" in title or "explorer" in cls):
             return c
-    # Fallback: WEWB32 window directly
     for c in clients:
         title = str(c.get("title", "")).lower()
         cls = str(c.get("class", "")).lower()
@@ -439,12 +500,7 @@ def _active_hyprland_workspace_id() -> int | None:
     hyprctl = shutil.which("hyprctl")
     if not hyprctl:
         return None
-    proc = subprocess.run(
-        [hyprctl, "activeworkspace", "-j"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    proc = subprocess.run([hyprctl, "activeworkspace", "-j"], capture_output=True, text=True, check=False)
     if proc.returncode != 0 or not proc.stdout.strip():
         return None
     try:
@@ -461,7 +517,7 @@ def _pick_free_x_display(start: int = 99) -> int:
 
 
 class EWBGuiController:
-    """Manages lifecycle, shortcuts, and screenshots of live EWB 5.12 under Wine."""
+    """Manages lifecycle, shortcuts, and screenshots of live EWB 5.12 (Windows Win32 + Linux Wine)."""
 
     def __init__(self, cfg: WineConfig | None = None) -> None:
         self.cfg = cfg or WineConfig.from_env()
@@ -471,17 +527,51 @@ class EWBGuiController:
         self._mode: WindowMode = "visible"
         self._current_circuit: pathlib.Path | None = None
 
+    def _resolution_wh(self) -> tuple[int, int]:
+        try:
+            w_s, h_s = self.cfg.resolution.lower().split("x", 1)
+            return int(w_s), int(h_s)
+        except ValueError:
+            return 1280, 960
+
+    def _win32_window(self) -> dict[str, Any] | None:
+        from ewb_mcp import win32_gui
+
+        pid = self._ewb_proc.pid if self._ewb_proc and self._ewb_proc.poll() is None else None
+        return win32_gui.find_ewb_window(pid=pid)
+
     def is_running(self) -> bool:
         if self._ewb_proc is not None and self._ewb_proc.poll() is None:
             return True
+        if is_windows():
+            try:
+                return self._win32_window() is not None
+            except Exception:
+                return False
         if self._mode == "visible" and find_hyprland_ewb_window(self.cfg.desktop_name) is not None:
             return True
         return False
 
     def status(self) -> dict[str, Any]:
+        if is_windows():
+            win = None
+            try:
+                win = self._win32_window()
+            except Exception:
+                win = None
+            return {
+                "running": self.is_running(),
+                "platform": "windows",
+                "mode": self._mode,
+                "pid": self._ewb_proc.pid if self._ewb_proc and self._ewb_proc.poll() is None else (win["pid"] if win else None),
+                "circuit_path": str(self._current_circuit) if self._current_circuit else None,
+                "window": win,
+            }
+
         win = find_hyprland_ewb_window(self.cfg.desktop_name) if self._mode == "visible" else None
         return {
             "running": self.is_running(),
+            "platform": "linux-wine",
             "mode": self._mode,
             "pid": self._ewb_proc.pid if self._ewb_proc and self._ewb_proc.poll() is None else None,
             "circuit_path": str(self._current_circuit) if self._current_circuit else None,
@@ -500,7 +590,22 @@ class EWBGuiController:
         }
 
     def stop_ewb(self) -> dict[str, Any]:
-        """Stop EWB inside our isolated Wine prefix (never touches ~/.wine)."""
+        """Stop the live EWB 5.12 instance cleanly (native process on Windows, isolated Wine prefix on Linux)."""
+        if is_windows():
+            from ewb_mcp import win32_gui
+
+            win = None
+            try:
+                win = self._win32_window()
+            except Exception:
+                pass
+            win32_gui.close_window(win["hwnd"] if win else None, self._ewb_proc)
+            self._ewb_proc = None
+            loc_file = self.cfg.ewb_dir / "ewb1.loc"
+            if loc_file.exists():
+                loc_file.unlink(missing_ok=True)
+            return {"stopped": True, "platform": "windows"}
+
         wineserver = shutil.which("wineserver")
         if wineserver and self.cfg.wineprefix.exists():
             env = self.cfg.base_env()
@@ -524,12 +629,11 @@ class EWBGuiController:
         self._xvfb_proc = None
         self._headless_display = None
 
-        # Clean up EWB single-instance lock file if left behind
         loc_file = self.cfg.ewb_dir / "ewb1.loc"
         if loc_file.exists():
             loc_file.unlink(missing_ok=True)
 
-        return {"stopped": True}
+        return {"stopped": True, "platform": "linux-wine"}
 
     def open_in_ewb(
         self,
@@ -539,9 +643,9 @@ class EWBGuiController:
         restart: bool = True,
         wait_ready_s: float = 8.0,
     ) -> dict[str, Any]:
-        """Launch EWB 5.12 in Wine Virtual Desktop, optionally opening a `.ewb` file."""
+        """Launch EWB 5.12 (native on Windows, Wine Virtual Desktop on Linux), optionally opening a `.ewb` file."""
         if not self.cfg.wewb_exe.exists():
-            raise EWBGuiError(f"WEWB32.EXE not found at {self.cfg.wewb_exe}")
+            raise EWBGuiError(f"WEWB32.EXE not found at {self.cfg.wewb_exe} (set EWB_DIR)")
 
         cpath: pathlib.Path | None = None
         if circuit_path is not None:
@@ -553,25 +657,50 @@ class EWBGuiController:
             self.stop_ewb()
             time.sleep(0.3)
 
+        self._mode = mode
+        self._current_circuit = cpath
+
+        # Native Windows 10/11 path
+        if is_windows():
+            from ewb_mcp import win32_gui
+
+            cmd = [str(self.cfg.wewb_exe)]
+            if cpath is not None:
+                cmd.append(str(cpath))
+            self._ewb_proc = subprocess.Popen(cmd, cwd=str(self.cfg.ewb_dir))
+            deadline = time.monotonic() + wait_ready_s
+            win = None
+            while time.monotonic() < deadline:
+                win = self._win32_window()
+                if win is not None:
+                    break
+                if self._ewb_proc.poll() is not None:
+                    raise EWBGuiError(f"WEWB32.EXE exited prematurely with code {self._ewb_proc.returncode}")
+                time.sleep(0.2)
+            if win is not None:
+                w, h = self._resolution_wh()
+                win32_gui.resize_window(win["hwnd"], w, h, activate=(mode == "visible"))
+                time.sleep(0.6)
+            return self.status()
+
+        # Linux Wine Virtual Desktop path
         ensure_prefix(self.cfg)
         wine = shutil.which("wine")
         if not wine:
             raise EWBGuiError("`wine` not found in PATH.")
 
         env = self.cfg.base_env()
-        self._mode = mode
-        self._current_circuit = cpath
 
         if mode == "headless":
             xvfb_bin = shutil.which("Xvfb")
             if not xvfb_bin:
                 raise EWBGuiError(
-                    "`Xvfb` is required for headless/background EWB mode. "
-                    "Install with: sudo pacman -S xorg-server-xvfb"
+                    "`Xvfb` is required for headless/background EWB mode on Linux. "
+                    "Install with: sudo pacman -S xorg-server-xvfb (or sudo apt install xvfb)"
                 )
             disp_num = _pick_free_x_display()
             disp = f":{disp_num}"
-            w, h = self.cfg.resolution.lower().split("x", 1)
+            w, h = self._resolution_wh()
             self._xvfb_proc = subprocess.Popen(
                 [xvfb_bin, disp, "-screen", "0", f"{w}x{h}x24", "-nolisten", "tcp"],
                 stdout=subprocess.DEVNULL,
@@ -600,21 +729,18 @@ class EWBGuiController:
             stderr=subprocess.DEVNULL,
         )
 
-        # Wait for window readiness
         deadline = time.monotonic() + wait_ready_s
         if mode == "visible":
             while time.monotonic() < deadline:
                 if find_hyprland_ewb_window(self.cfg.desktop_name) is not None:
-                    # Give EWB a short beat to finish drawing the loaded circuit
                     time.sleep(0.8)
                     break
                 if self._ewb_proc.poll() is not None:
                     raise EWBGuiError(f"EWB exited prematurely with code {self._ewb_proc.returncode}")
                 time.sleep(0.25)
         else:
-            # Poll Xvfb until Wine Virtual Desktop actually paints EWB (avoids black frames on cold start)
             imp = shutil.which("import")
-            probe = pathlib.Path(f"/tmp/ewb_probe_{os.getpid()}.png")
+            probe = pathlib.Path(tempfile.gettempdir()) / f"ewb_probe_{os.getpid()}.png"
             try:
                 time.sleep(1.5)
                 while time.monotonic() < deadline:
@@ -634,13 +760,15 @@ class EWBGuiController:
         return self.status()
 
     def send_shortcut(self, mods: str, key: str) -> dict[str, Any]:
-        """Send a keyboard shortcut directly to the running EWB window.
+        """Send a keyboard shortcut directly to the running EWB window."""
+        if is_windows():
+            from ewb_mcp import win32_gui
 
-        Examples:
-          - send_shortcut("CTRL", "G")  -> toggle EWB simulation power switch
-          - send_shortcut("", "F9")     -> pause/resume simulation
-          - send_shortcut("", "space")  -> toggle Space-bound switches
-        """
+            win = self._win32_window()
+            if not win:
+                raise EWBGuiError("EWB 5.12 window not found on Windows. Launch EWB first via `open_in_ewb`.")
+            return win32_gui.send_shortcut(win["hwnd"], mods=mods, key=key, foreground=(self._mode == "visible"))
+
         if self._mode == "visible":
             hyprctl = shutil.which("hyprctl")
             if not hyprctl:
@@ -650,17 +778,11 @@ class EWBGuiController:
                 raise EWBGuiError("EWB Wine Virtual Desktop window not found in Hyprland.")
             addr = win["address"]
             spec = f"{mods},{key},address:{addr}"
-            proc = subprocess.run(
-                [hyprctl, "dispatch", "sendshortcut", spec],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            proc = subprocess.run([hyprctl, "dispatch", "sendshortcut", spec], capture_output=True, text=True, check=False)
             if proc.returncode != 0:
                 raise EWBGuiError(f"hyprctl sendshortcut failed: {proc.stderr or proc.stdout}")
             return {"sent": True, "shortcut": f"{mods}+{key}" if mods else key, "address": addr}
 
-        # Headless Xvfb: try xdotool first, then built-in libX11 + libXtst XTestFakeKeyEvent
         if self._headless_display:
             xdotool = shutil.which("xdotool")
             if xdotool:
@@ -677,15 +799,15 @@ class EWBGuiController:
             "Sending keys in headless Xvfb mode failed (neither `xdotool` nor `libXtst` available)."
         )
 
-    def _resolution_wh(self) -> tuple[int, int]:
-        try:
-            w_s, h_s = self.cfg.resolution.lower().split("x", 1)
-            return int(w_s), int(h_s)
-        except ValueError:
-            return 1280, 960
-
     def click_headless(self, x: int, y: int) -> dict[str, Any]:
-        """Click at `(x, y)` inside the headless Xvfb EWB desktop."""
+        """Click at `(x, y)` inside the running EWB window (Win32 client click on Windows, XTest on Linux Xvfb)."""
+        if is_windows():
+            from ewb_mcp import win32_gui
+
+            win = self._win32_window()
+            if not win:
+                raise EWBGuiError("EWB 5.12 window not found on Windows.")
+            return win32_gui.click_client(win["hwnd"], x, y)
         if not self._headless_display:
             raise EWBGuiError("Headless EWB is not running.")
         if not _click_xtest(self._headless_display, x, y):
@@ -693,16 +815,19 @@ class EWBGuiController:
         return {"clicked": True, "x": int(x), "y": int(y), "display": self._headless_display}
 
     def toggle_simulation(self) -> dict[str, Any]:
-        """Toggle EWB 5.12's Activate/Stop power switch (toolbar click in headless Xvfb, Ctrl+G on Hyprland)."""
+        """Toggle EWB 5.12's Activate/Stop power switch (Win32 on Windows, XTest click on Xvfb, Ctrl+G on Hyprland)."""
+        if is_windows():
+            return self.send_shortcut("CTRL", "G")
         if self._mode == "headless" and self._headless_display:
             w, _h = self._resolution_wh()
-            # EWB 5.12 top-right Power Switch [0|1] sits at (w - 30, 36); clicking focuses Wine & flips it reliably
             if _click_xtest(self._headless_display, w - 30, 36):
                 return {"sent": True, "action": "power_switch_click", "x": w - 30, "y": 36, "display": self._headless_display, "backend": "xtest"}
         return self.send_shortcut("CTRL", "G")
 
     def pause_simulation(self) -> dict[str, Any]:
-        """Pause or resume EWB 5.12 simulation (Pause button in headless Xvfb, F9 on Hyprland)."""
+        """Pause or resume EWB 5.12 simulation (F9 on Windows/Hyprland, Pause button click on Xvfb)."""
+        if is_windows():
+            return self.send_shortcut("", "F9")
         if self._mode == "headless" and self._headless_display:
             w, _h = self._resolution_wh()
             if _click_xtest(self._headless_display, w - 32, 74):
@@ -723,12 +848,27 @@ class EWBGuiController:
         out = pathlib.Path(output_path).expanduser().resolve()
         out.parent.mkdir(parents=True, exist_ok=True)
 
+        if is_windows():
+            from ewb_mcp import win32_gui
+
+            win = self._win32_window()
+            if not win:
+                raise EWBGuiError("EWB 5.12 window not found on Windows. Launch EWB first via `open_in_ewb`.")
+            win32_gui.capture_window_png(win["hwnd"], out)
+            return crop_ewb_screenshot(
+                out,
+                crop=crop,
+                padding=padding,
+                border=border,
+                instrument_hint_xy=instrument_hint_xy,
+            )
+
         if self._mode == "headless":
             if not self._headless_display:
                 raise EWBGuiError("Headless EWB is not running.")
             imp = shutil.which("import")
             if not imp:
-                raise EWBGuiError("ImageMagick `import` not found. Install: sudo pacman -S imagemagick")
+                raise EWBGuiError("ImageMagick `import` not found. Install: sudo pacman -S imagemagick (or apt install imagemagick)")
             env = os.environ.copy()
             env["DISPLAY"] = self._headless_display
             subprocess.run([imp, "-window", "root", str(out)], env=env, check=True)
@@ -740,16 +880,13 @@ class EWBGuiController:
                 instrument_hint_xy=instrument_hint_xy,
             )
 
-        # Visible Hyprland mode using `grim -g`
         grim = shutil.which("grim")
         if not grim:
             raise EWBGuiError("`grim` is required for Hyprland screenshots (`sudo pacman -S grim`).")
 
         win = find_hyprland_ewb_window(self.cfg.desktop_name)
         if not win:
-            raise EWBGuiError(
-                "EWB Wine Virtual Desktop window not found. Launch EWB first via `open_in_ewb`."
-            )
+            raise EWBGuiError("EWB Wine Virtual Desktop window not found. Launch EWB first via `open_in_ewb`.")
 
         win_ws = (win.get("workspace") or {}).get("id")
         active_ws = _active_hyprland_workspace_id()
@@ -757,10 +894,7 @@ class EWBGuiController:
             if focus_if_hidden:
                 hyprctl = shutil.which("hyprctl")
                 if hyprctl:
-                    subprocess.run(
-                        [hyprctl, "dispatch", "workspace", str(win_ws)],
-                        check=False,
-                    )
+                    subprocess.run([hyprctl, "dispatch", "workspace", str(win_ws)], check=False)
                     time.sleep(0.3)
                     win = find_hyprland_ewb_window(self.cfg.desktop_name) or win
             else:
@@ -793,7 +927,7 @@ class EWBGuiController:
         crop: CropMode = "circuit",
         instrument_hint_xy: tuple[int, int] | None = None,
     ) -> dict[str, Any]:
-        """Open a circuit in live EWB, start simulation (Ctrl+G), and optionally take a screenshot."""
+        """Open a circuit in live EWB, start simulation, and optionally take a cropped screenshot."""
         if circuit_path is not None or not self.is_running():
             self.open_in_ewb(circuit_path, mode=mode, restart=True)
 

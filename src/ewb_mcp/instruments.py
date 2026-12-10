@@ -313,7 +313,12 @@ def write_inst_windows(tree: EWBBlock, states: dict[str, InstrumentWindowState])
             inst_pos.children.append(EWBField("Oscilloscope", "i", [0, 22, 1], is_array=True))
             continue
         hidden = 0 if st.visible else 1
-        inst_pos.children.append(EWBField(ewb_name, "i", [int(st.x), int(st.y), hidden], is_array=True))
+        wx, wy = int(st.x), int(st.y)
+        # Workaround for Wine GDI bug: hidden LogicAnalyzer at (0, 22) leaks its 16-row dotted grid
+        # onto the bottom-left of the MDI canvas during simulation. Park hidden LogicAnalyzer far top-right.
+        if hidden == 1 and ewb_name == "LogicAnalyzer" and wx < 200 and wy < 200:
+            wx, wy = 2500, 2500
+        inst_pos.children.append(EWBField(ewb_name, "i", [wx, wy, hidden], is_array=True))
 
     # Sync Oscilloscope expanded state into InstSettings.Oscilloscope.Size
     osc_state = states.get("oscilloscope")

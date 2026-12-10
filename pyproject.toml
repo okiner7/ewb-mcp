@@ -5,11 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ewb-mcp"
 version = "0.1.0"
-description = "MCP server, native .ewb codec, and Wine Virtual Desktop launcher for Electronics Workbench 5.12"
+description = "Cross-platform MCP server, native .ewb codec, SPICE/MNA simulator, and live GUI controller (Windows Win32 + Linux Wine) for Electronics Workbench 5.12"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
-dependencies = ["mcp>=1.9.0"]
+dependencies = [
+    "mcp>=1.9.0",
+    "pillow>=10.0.0",
+]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
