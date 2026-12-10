@@ -53,6 +53,15 @@ def test_mcp_server_tool_registration_and_full_workflow(tmp_path: pathlib.Path) 
             "add_component",
             "add_instrument",
             "configure_instrument",
+            "open_instrument_window",
+            "close_instrument_window",
+            "get_instrument_windows",
+            "arrange_instrument_windows",
+            "configure_oscilloscope",
+            "configure_bode_plotter",
+            "configure_multimeter",
+            "configure_funcgen",
+            "screenshot_instrument",
             "set_value",
             "move_component",
             "align_pin",
@@ -172,6 +181,30 @@ def test_mcp_server_tool_registration_and_full_workflow(tmp_path: pathlib.Path) 
         )
         assert [p["name"] for p in osc["pins"]] == ["A", "B", "T", "G"]
         assert osc["pins"][3]["x"] == 1240 and osc["pins"][3]["y"] == 909
+
+        # Test typed floating instrument controls via MCP
+        osc_cfg = _extract_json_result(
+            await mcp.call_tool(
+                "configure_oscilloscope",
+                {"session_id": sid, "timebase": "100us", "ch_a_scale": "2V", "ch_a_coupling": "AC", "expanded": True},
+            )
+        )
+        assert osc_cfg["timebase_s_per_div"] == pytest.approx(1e-4)
+        assert osc_cfg["expanded"] is True
+
+        win_open = _extract_json_result(
+            await mcp.call_tool("open_instrument_window", {"session_id": sid, "instrument": "Scope1", "placement": "right"})
+        )
+        assert win_open["visible"] is True
+
+        wins_state = _extract_json_result(await mcp.call_tool("get_instrument_windows", {"session_id": sid}))
+        assert wins_state["windows"]["oscilloscope"]["visible"] is True
+
+        win_closed = _extract_json_result(
+            await mcp.call_tool("close_instrument_window", {"session_id": sid, "instrument": "oscilloscope"})
+        )
+        assert win_closed["visible"] is False
+
         await mcp.call_tool("remove_element", {"session_id": sid, "ref_id": "Scope1"})
 
         await mcp.call_tool("connect_pins", {"session_id": sid, "from_ref": "V1", "from_pin": "+", "to_ref": "R1", "to_pin": "1"})
@@ -272,7 +305,7 @@ def test_stdio_jsonrpc_handshake() -> None:
         send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         r2 = recv()
-        assert r2["id"] == 2 and len(r2["result"]["tools"]) >= 37
+        assert r2["id"] == 2 and len(r2["result"]["tools"]) >= 46
 
         send({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "doctor", "arguments": {}}})
         r3 = recv()

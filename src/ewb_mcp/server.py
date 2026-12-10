@@ -342,9 +342,141 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
         ref_id: str,
         settings: dict[str, Any],
     ) -> dict[str, Any]:
-        """Configure settings on a placed instrument (e.g. FuncGen Freq/Amp/Wave, Oscilloscope TimeBase/ChAScale, MultiMeter Mode/DC)."""
+        """Configure settings on an instrument (accepts ref_id or instrument type; for typed knobs prefer configure_oscilloscope / configure_bode_plotter / configure_multimeter / configure_funcgen)."""
         updated = rt.sessions.get(session_id).configure_instrument(ref_id=ref_id, settings=settings)
         return {"ref_id": ref_id, "settings": updated}
+
+    @mcp.tool()
+    def open_instrument_window(
+        session_id: str,
+        instrument: str,
+        x: int | None = None,
+        y: int | None = None,
+        expanded: bool | None = None,
+        placement: Literal["right", "bottom", "manual"] = "right",
+    ) -> dict[str, Any]:
+        """Open a floating EWB instrument window (oscilloscope, bode_plotter, multimeter, function_generator, word_generator, logic_analyzer, logic_converter, or ref_id) via native InstPos, positioned cleanly inside the canvas."""
+        return rt.sessions.get(session_id).open_instrument_window(
+            instrument=instrument,
+            x=x,
+            y=y,
+            expanded=expanded,
+            placement=None if placement == "manual" else placement,
+        )
+
+    @mcp.tool()
+    def close_instrument_window(
+        session_id: str,
+        instrument: str,
+    ) -> dict[str, Any]:
+        """Close/hide a floating EWB instrument window in InstPos."""
+        return rt.sessions.get(session_id).close_instrument_window(instrument=instrument)
+
+    @mcp.tool()
+    def get_instrument_windows(session_id: str) -> dict[str, Any]:
+        """List placed instruments, open/closed floating window positions (`InstPos`), and decoded `InstSettings`."""
+        return rt.sessions.get(session_id).get_instrument_windows()
+
+    @mcp.tool()
+    def arrange_instrument_windows(
+        session_id: str,
+        placement: Literal["right", "bottom"] = "right",
+        gap: int = 16,
+    ) -> dict[str, Any]:
+        """Auto-tile all open floating instrument windows cleanly along the right or bottom of the schematic without overlap."""
+        arranged = rt.sessions.get(session_id).arrange_instrument_windows(placement=placement, gap=gap)
+        return {"placement": placement, "count": len(arranged), "open_windows": arranged}
+
+    @mcp.tool()
+    def configure_oscilloscope(
+        session_id: str,
+        timebase: str | float | int | None = None,
+        x_pos: float | None = None,
+        display_mode: Literal["Y/T", "B/A", "A/B"] | None = None,
+        trigger_source: Literal["Auto", "A", "B", "Ext"] | None = None,
+        trigger_level: float | None = None,
+        trigger_edge: Literal["rising", "falling"] | None = None,
+        ch_a_scale: str | float | int | None = None,
+        ch_a_y_pos: float | None = None,
+        ch_a_coupling: Literal["AC", "0", "GND", "DC"] | None = None,
+        ch_b_scale: str | float | int | None = None,
+        ch_b_y_pos: float | None = None,
+        ch_b_coupling: Literal["AC", "0", "GND", "DC"] | None = None,
+        expanded: bool | None = None,
+    ) -> dict[str, Any]:
+        """Configure native EWB 5.12 Oscilloscope knobs (e.g. timebase='200us', ch_a_scale='5V', ch_a_coupling='AC', trigger_source='A', expanded=True)."""
+        return rt.sessions.get(session_id).configure_oscilloscope(
+            timebase=timebase,
+            x_pos=x_pos,
+            display_mode=display_mode,
+            trigger_source=trigger_source,
+            trigger_level=trigger_level,
+            trigger_edge=trigger_edge,
+            ch_a_scale=ch_a_scale,
+            ch_a_y_pos=ch_a_y_pos,
+            ch_a_coupling=ch_a_coupling,
+            ch_b_scale=ch_b_scale,
+            ch_b_y_pos=ch_b_y_pos,
+            ch_b_coupling=ch_b_coupling,
+            expanded=expanded,
+        )
+
+    @mcp.tool()
+    def configure_bode_plotter(
+        session_id: str,
+        mode: Literal["magnitude", "phase"] | None = None,
+        vertical_scale: Literal["log", "lin"] | None = None,
+        horizontal_scale: Literal["log", "lin"] | None = None,
+        freq_start: str | float | int | None = None,
+        freq_stop: str | float | int | None = None,
+        db_min: float | None = None,
+        db_max: float | None = None,
+        phase_min: float | None = None,
+        phase_max: float | None = None,
+        gain_min: float | None = None,
+        gain_max: float | None = None,
+    ) -> dict[str, Any]:
+        """Configure native EWB 5.12 Bode Plotter axes and mode (e.g. mode='magnitude', freq_start='10Hz', freq_stop='1MHz', db_min=-40, db_max=20)."""
+        return rt.sessions.get(session_id).configure_bode_plotter(
+            mode=mode,
+            vertical_scale=vertical_scale,
+            horizontal_scale=horizontal_scale,
+            freq_start=freq_start,
+            freq_stop=freq_stop,
+            db_min=db_min,
+            db_max=db_max,
+            phase_min=phase_min,
+            phase_max=phase_max,
+            gain_min=gain_min,
+            gain_max=gain_max,
+        )
+
+    @mcp.tool()
+    def configure_multimeter(
+        session_id: str,
+        mode: Literal["A", "V", "Ohm", "dB"] | None = None,
+        input_type: Literal["AC", "DC"] | None = None,
+    ) -> dict[str, Any]:
+        """Configure native EWB 5.12 Multimeter mode ('A', 'V', 'Ohm', 'dB') and input coupling ('AC', 'DC')."""
+        return rt.sessions.get(session_id).configure_multimeter(mode=mode, input_type=input_type)
+
+    @mcp.tool()
+    def configure_funcgen(
+        session_id: str,
+        waveform: Literal["sine", "triangle", "square"] | None = None,
+        frequency: str | float | int | None = None,
+        duty_cycle: float | None = None,
+        amplitude: str | float | int | None = None,
+        offset: str | float | int | None = None,
+    ) -> dict[str, Any]:
+        """Configure native EWB 5.12 Function Generator (waveform, frequency like '1kHz', duty_cycle 1..99%, amplitude like '5V', offset like '0V')."""
+        return rt.sessions.get(session_id).configure_funcgen(
+            waveform=waveform,
+            frequency=frequency,
+            duty_cycle=duty_cycle,
+            amplitude=amplitude,
+            offset=offset,
+        )
 
     @mcp.tool()
     def set_value(
@@ -678,7 +810,7 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
         padding: int = 20,
         border: int = 1,
     ) -> dict[str, Any]:
-        """Capture a PNG screenshot of live EWB 5.12 (crop='circuit' strips UI & trims cleanly; 'canvas' or 'full' also supported)."""
+        """Capture a PNG screenshot of live EWB 5.12 (crop='circuit' strips UI & trims cleanly; 'instrument' crops ONLY the floating instrument dialog; 'canvas' or 'full' also supported)."""
         target = (
             pathlib.Path(output_path).expanduser()
             if output_path
@@ -692,6 +824,74 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
             border=border,
         )
         return {"path": str(written), "size_bytes": written.stat().st_size, "crop": crop}
+
+    @mcp.tool()
+    def screenshot_instrument(
+        instrument: str | None = None,
+        session_id: str | None = None,
+        circuit_path: str | None = None,
+        run_simulation: bool = True,
+        settle_s: float = 2.0,
+        output_path: str | None = None,
+        mode: WindowMode = "headless",
+        crop: CropMode = "instrument",
+        expanded: bool | None = None,
+        padding: int = 6,
+        border: int = 1,
+        stop_after: bool = True,
+    ) -> dict[str, Any]:
+        """Open a circuit with a floating instrument window (e.g. 'oscilloscope', 'bode_plotter', 'multimeter', 'function_generator'), optionally run live EWB simulation (Ctrl+G), and capture a tightly cropped PNG of the instrument dialog (crop='instrument') or circuit+instrument together (crop='circuit')."""
+        hint_xy: tuple[int, int] | None = None
+        target_ewb: pathlib.Path | None = None
+
+        if session_id:
+            sess = rt.sessions.get(session_id)
+            if instrument:
+                win_info = sess.open_instrument_window(instrument, expanded=expanded)
+                hint_xy = (int(win_info["x"]), int(win_info["y"]))
+            else:
+                open_wins = [st for st in sess.instrument_windows.values() if st.visible]
+                if open_wins:
+                    hint_xy = (int(open_wins[0].x), int(open_wins[0].y))
+            tmp_ewb = rt.default_artifact(f"inst_{sess.name}_{sess.session_id}", "ewb")
+            target_ewb = sess.save(tmp_ewb, encryption_type=2)
+        elif circuit_path:
+            target_ewb = pathlib.Path(circuit_path).expanduser()
+
+        out_png = (
+            pathlib.Path(output_path).expanduser()
+            if output_path
+            else rt.default_artifact(f"instrument_{instrument or 'panel'}", "png")
+        )
+
+        try:
+            if target_ewb is not None or not rt.gui.is_running():
+                rt.gui.open_in_ewb(target_ewb, mode=mode, restart=True)
+            sim_res: dict[str, Any] | None = None
+            if run_simulation:
+                sim_res = rt.gui.toggle_simulation()
+                import time as _time
+                _time.sleep(max(0.2, float(settle_s)))
+                rt.gui.pause_simulation()
+                _time.sleep(0.3)
+            written = rt.gui.screenshot_ewb(
+                out_png,
+                crop=crop,
+                padding=padding,
+                border=border,
+                instrument_hint_xy=hint_xy,
+            )
+            return {
+                "path": str(written),
+                "size_bytes": written.stat().st_size,
+                "crop": crop,
+                "instrument": instrument,
+                "simulation_toggled": sim_res,
+                "hint_xy": list(hint_xy) if hint_xy else None,
+            }
+        finally:
+            if stop_after:
+                rt.gui.stop_ewb()
 
     @mcp.tool()
     def send_ewb_shortcut(mods: str, key: str) -> dict[str, Any]:

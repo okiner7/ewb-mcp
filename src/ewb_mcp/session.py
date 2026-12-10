@@ -29,6 +29,19 @@ from ewb_mcp.catalog import (
 )
 from ewb_mcp.codec import EWBHeader, EncryptionType, decode_ewb_file, encode_ewb_file
 from ewb_mcp.ewb_tree import EWBBlock, EWBField, parse_ewb_tree
+from ewb_mcp.instruments import (
+    INST_EWB_NAME,
+    InstrumentWindowState,
+    apply_generic_instrument_settings,
+    configure_bode_block,
+    configure_funcgen_block,
+    configure_multimeter_block,
+    configure_oscilloscope_block,
+    decode_all_inst_settings,
+    normalize_instrument_type,
+    read_inst_windows,
+    write_inst_windows,
+)
 from ewb_mcp.router import (
     DIR_DOWN,
     DIR_LEFT,
@@ -373,6 +386,8 @@ class CircuitSession:
         self.wires: list[WireConnection] = []
         self.custom_spice_models: dict[str, str] = {}  # name -> raw .MODEL/.SUBCKT text
         self.instrument_settings: dict[str, dict[str, Any]] = {}
+        self.instrument_windows: dict[str, InstrumentWindowState] = read_inst_windows(self.template_tree)
+        self._inst_windows_dirty = False
         self._grid_col = 0
         self._grid_row = 0
 
@@ -508,13 +523,225 @@ class CircuitSession:
         self.elements.append(el)
         return el
 
+    def resolve_instrument_type(self, instrument: str) -> str:
+        """Resolve an instrument identifier (either a session `ref_id` like 'Scope1' or type/alias like 'oscilloscope')."""
+        for el in self.elements:
+            if el.ref_id.lower() == instrument.strip().lower() and el.element_kind == "Instrument":
+                return normalize_instrument_type(el.type_id)
+        return normalize_instrument_type(instrument)
+
+    def open_instrument_window(
+        self,
+        instrument: str,
+        *,
+        x: int | None = None,
+        y: int | None = None,
+        expanded: bool | None = None,
+        placement: str | None = "right",
+    ) -> dict[str, Any]:
+        """Mark an instrument's floating window as open in `InstPos`, positioning it cleanly."""
+        inst_type = self.resolve_instrument_type(instrument)
+        st = self.instrument_windows.setdefault(inst_type, InstrumentWindowState(instrument_type=inst_type))
+        st.visible = True
+        if expanded is not None and inst_type == "oscilloscope":
+            st.expanded = bool(expanded)
+            osc_blk = self.template_tree.ensure_block("Circuit").ensure_block("InstSettings").ensure_block("Oscilloscope")
+            osc_blk.set_field("Size", "i", 1 if st.expanded else 0)
+        if x is not None or y is not None:
+            if x is not None:
+                st.x = max(0, int(x))
+            if y is not None:
+                st.y = max(0, int(y))
+        elif placement in ("right", "bottom"):
+            # Auto-place cleanly without overlapping existing open windows or the bottom scrollbar
+            self._inst_windows_dirty = True
+            self.arrange_instrument_windows(placement=placement)
+            return st.to_dict()
+        else:
+            # Ensure default position sits inside clean canvas region (above bottom scrollbar)
+            if st.y < 110:
+                st.x = 640
+                st.y = 360
+        self._inst_windows_dirty = True
+        write_inst_windows(self.template_tree, self.instrument_windows)
+        return st.to_dict()
+
+    def close_instrument_window(self, instrument: str) -> dict[str, Any]:
+        """Mark an instrument's floating window as closed/hidden in `InstPos`."""
+        inst_type = self.resolve_instrument_type(instrument)
+        st = self.instrument_windows.setdefault(inst_type, InstrumentWindowState(instrument_type=inst_type))
+        st.visible = False
+        self._inst_windows_dirty = True
+        write_inst_windows(self.template_tree, self.instrument_windows)
+        return st.to_dict()
+
+    def arrange_instrument_windows(
+        self,
+        placement: str = "right",
+        gap: int = 16,
+    ) -> list[dict[str, Any]]:
+        """Tile all open floating instrument windows cleanly beside/below the schematic without overlap.
+
+        Uses EWB's MDI Cartesian coords (`x` from left edge, `y` up from bottom of MDI client area
+        in a 1280x960 Wine Virtual Desktop; `y >= 110` keeps dialogs cleanly above the bottom scrollbar).
+        """
+        open_wins = [st for st in self.instrument_windows.values() if st.visible]
+        if not open_wins:
+            return []
+
+        if placement == "bottom":
+            cur_x = 40
+            cur_y = 110
+            row_max_h = 0
+            for st in open_wins:
+                w, h = st.estimated_size()
+                if cur_x + w > 1160 and cur_x > 40:
+                    cur_x = 40
+                    cur_y += row_max_h + gap
+                    row_max_h = 0
+                st.x = cur_x
+                st.y = min(cur_y, max(110, 740 - h))
+                cur_x += w + gap
+                row_max_h = max(row_max_h, h)
+        else:
+            # "right": stack open instrument windows vertically along the right side of the canvas
+            # Keep x <= 520 so EWB 5.12 never clamps the dialog back to x=0 on initial MDI load
+            cur_top_y = 640
+            for st in open_wins:
+                w, h = st.estimated_size()
+                st.x = max(40, min(520, 1140 - w))
+                st.y = max(110, cur_top_y - h)
+                cur_top_y = st.y - gap
+
+        self._inst_windows_dirty = True
+        write_inst_windows(self.template_tree, self.instrument_windows)
+        return [st.to_dict() for st in open_wins]
+
+    def get_instrument_windows(self) -> dict[str, Any]:
+        """Return placed instruments, floating window states (`InstPos`), and decoded `InstSettings`."""
+        placed = [
+            {
+                "ref_id": el.ref_id,
+                "type_id": el.type_id,
+                "x": el.x,
+                "y": el.y,
+            }
+            for el in self.elements
+            if el.element_kind == "Instrument"
+        ]
+        settings = decode_all_inst_settings(self.template_tree)
+        return {
+            "session_id": self.session_id,
+            "placed_instruments": placed,
+            "open_windows": [st.to_dict() for st in self.instrument_windows.values() if st.visible],
+            "windows": {k: v.to_dict() for k, v in self.instrument_windows.items()},
+            "settings": settings,
+        }
+
+    def configure_oscilloscope(
+        self,
+        *,
+        timebase: str | float | int | None = None,
+        x_pos: float | None = None,
+        display_mode: str | None = None,
+        trigger_source: str | None = None,
+        trigger_level: float | None = None,
+        trigger_edge: str | None = None,
+        ch_a_scale: str | float | int | None = None,
+        ch_a_y_pos: float | None = None,
+        ch_a_coupling: str | None = None,
+        ch_b_scale: str | float | int | None = None,
+        ch_b_y_pos: float | None = None,
+        ch_b_coupling: str | None = None,
+        expanded: bool | None = None,
+    ) -> dict[str, Any]:
+        res = configure_oscilloscope_block(
+            self.template_tree,
+            timebase=timebase,
+            x_pos=x_pos,
+            display_mode=display_mode,
+            trigger_source=trigger_source,
+            trigger_level=trigger_level,
+            trigger_edge=trigger_edge,
+            ch_a_scale=ch_a_scale,
+            ch_a_y_pos=ch_a_y_pos,
+            ch_a_coupling=ch_a_coupling,
+            ch_b_scale=ch_b_scale,
+            ch_b_y_pos=ch_b_y_pos,
+            ch_b_coupling=ch_b_coupling,
+            expanded=expanded,
+        )
+        if expanded is not None:
+            self.instrument_windows["oscilloscope"].expanded = bool(expanded)
+            self._inst_windows_dirty = True
+        return res
+
+    def configure_bode_plotter(
+        self,
+        *,
+        mode: str | None = None,
+        vertical_scale: str | None = None,
+        horizontal_scale: str | None = None,
+        freq_start: str | float | int | None = None,
+        freq_stop: str | float | int | None = None,
+        db_min: float | None = None,
+        db_max: float | None = None,
+        phase_min: float | None = None,
+        phase_max: float | None = None,
+        gain_min: float | None = None,
+        gain_max: float | None = None,
+    ) -> dict[str, Any]:
+        return configure_bode_block(
+            self.template_tree,
+            mode=mode,
+            vertical_scale=vertical_scale,
+            horizontal_scale=horizontal_scale,
+            freq_start=freq_start,
+            freq_stop=freq_stop,
+            db_min=db_min,
+            db_max=db_max,
+            phase_min=phase_min,
+            phase_max=phase_max,
+            gain_min=gain_min,
+            gain_max=gain_max,
+        )
+
+    def configure_multimeter(
+        self,
+        *,
+        mode: str | None = None,
+        input_type: str | None = None,
+    ) -> dict[str, Any]:
+        return configure_multimeter_block(
+            self.template_tree,
+            mode=mode,
+            input_type=input_type,
+        )
+
+    def configure_funcgen(
+        self,
+        *,
+        waveform: str | None = None,
+        frequency: str | float | int | None = None,
+        duty_cycle: float | None = None,
+        amplitude: str | float | int | None = None,
+        offset: str | float | int | None = None,
+    ) -> dict[str, Any]:
+        return configure_funcgen_block(
+            self.template_tree,
+            waveform=waveform,
+            frequency=frequency,
+            duty_cycle=duty_cycle,
+            amplitude=amplitude,
+            offset=offset,
+        )
+
     def configure_instrument(self, ref_id: str, settings: dict[str, Any]) -> dict[str, Any]:
-        el = self.get_element(ref_id)
-        if el.element_kind != "Instrument":
-            raise ValueError(f"{ref_id!r} is not an Instrument")
-        cur = self.instrument_settings.setdefault(el.type_id, {})
+        inst_type = self.resolve_instrument_type(ref_id)
+        updated = apply_generic_instrument_settings(self.template_tree, inst_type, settings)
+        cur = self.instrument_settings.setdefault(inst_type, {})
         cur.update(settings)
-        return dict(cur)
+        return updated
 
     def set_value(
         self,
@@ -953,31 +1180,9 @@ class CircuitSession:
             )
             wires_blk.children.append(wblk)
 
-        # Apply any updated instrument settings into InstSettings
-        if self.instrument_settings:
-            inst_blk = circ.ensure_block("InstSettings")
-            inst_map = {
-                "multimeter": "MultiMeter",
-                "function_generator": "FuncGen",
-                "oscilloscope": "Oscilloscope",
-                "bode_plotter": "Bode",
-                "word_generator": "WordGen",
-                "logic_analyzer": "LogicAnalyzer",
-            }
-            for inst_type, cfg in self.instrument_settings.items():
-                blk_name = inst_map.get(inst_type)
-                if not blk_name:
-                    continue
-                sub = inst_blk.ensure_block(blk_name)
-                for k, v in cfg.items():
-                    if isinstance(v, bool):
-                        sub.set_field(k, "i", int(v))
-                    elif isinstance(v, int):
-                        sub.set_field(k, "i", v)
-                    elif isinstance(v, float):
-                        sub.set_field(k, "r", v)
-                    else:
-                        sub.set_field(k, "R", str(v))
+        # Persist floating instrument window positions/visibility (`InstPos`) when modified or present
+        if self._inst_windows_dirty or circ.get_block("InstPos") is not None:
+            write_inst_windows(tree, self.instrument_windows)
 
         return tree
 

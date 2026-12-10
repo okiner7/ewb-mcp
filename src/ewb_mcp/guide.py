@@ -42,6 +42,9 @@ Standard workflow:
   4. connect_pins(..., route=..., waypoints=...) — orthogonal obstacle-aware wiring
   5. validate_circuit() -> render_preview() / simulate_*() / save_circuit()
   6. Live EWB 5.12 (Linux/Wine): open_in_ewb(mode="headless") -> screenshot_ewb(crop="circuit") -> stop_ewb()
+  7. Floating instrument windows (Oscilloscope, Bode Plotter, Multimeter, FuncGen):
+     configure_oscilloscope / configure_bode_plotter / configure_multimeter / configure_funcgen ->
+     open_instrument_window() / arrange_instrument_windows() -> screenshot_instrument(crop="instrument"|"circuit")
 
 Critical EWB 5.12 rules (read `get_usage_guide` or `ewb://guide/...` for details):
   - Coordinates are Cartesian: +X is RIGHT, +Y is UP (higher Y = higher on screen; ground belongs at lower Y).
@@ -252,13 +255,40 @@ On Linux, `ewb-mcp` drives real `WEWB32.EXE` inside an isolated Wine Virtual Des
 - **`mode="visible"`:**
   Opens the `EWB512 - Wine desktop` window on the user's Hyprland desktop so the user can see and interact with EWB live. Captures via `grim -g` and sends keys via `hyprctl dispatch sendshortcut`.
 
-## 2. Clean Cropped Screenshots (`screenshot_ewb` & `run_in_ewb`)
-Both `screenshot_ewb` and `run_in_ewb` support `crop`:
-- `crop="circuit"` **(default & recommended)**: strips EWB's titlebar, menu bar, component toolbar, bottom status bar, and scrollbars, then tightly trims whitespace around the circuit with `padding=20` and a clean `border=1` black frame.
+## 2. Clean Cropped Screenshots (`screenshot_ewb`, `run_in_ewb`, `screenshot_instrument`)
+All live screenshot tools support `crop`:
+- `crop="circuit"` **(default for `screenshot_ewb`)**: strips EWB's titlebar, menu bar, component toolbar, bottom status bar, and scrollbars, then tightly trims whitespace around the circuit (and any open floating instrument windows placed inside the canvas!) with `padding=20` and a clean `border=1` black frame.
+- `crop="instrument"` **(default for `screenshot_instrument`)**: detects the Win98 floating instrument dialog (Oscilloscope, Bode Plotter, Multimeter, Function Generator, etc.) and crops tightly around ONLY that instrument panel!
 - `crop="canvas"`: strips EWB UI chrome while preserving the full white schematic canvas area.
-- `crop="full"`: keeps the full `1280x960` EWB desktop — use this when you need to see open instrument popups (Oscilloscope screen, Bode Plotter trace, Multimeter readout).
+- `crop="full"`: keeps the full `1280x960` EWB desktop.
 
-## 3. Recommended Live Screenshot Flow
+## 3. Floating Instrument Windows (`InstPos` + `InstSettings`)
+EWB 5.12 persists open/closed floating instrument panels and their knobs natively in `.ewb` (`Circuit.InstPos` + `Circuit.InstSettings`):
+- **Open / close / arrange:**
+  - `open_instrument_window(session_id, instrument, x?, y?, expanded?, placement="right"|"bottom"|"manual")` — opens any of the 7 instruments (`oscilloscope`, `bode_plotter`, `multimeter`, `function_generator`, `word_generator`, `logic_analyzer`, `logic_converter`, or a `ref_id` like `"Scope1"`). Auto-places cleanly inside the canvas (`y >= 110`) without overlapping the circuit or bottom scrollbar.
+  - `close_instrument_window(session_id, instrument)` — hides the floating panel.
+  - `arrange_instrument_windows(session_id, placement="right"|"bottom", gap=16)` — tiles all open floating panels neatly beside or below the schematic without overlap.
+  - `get_instrument_windows(session_id)` — inspects open/closed states, positions, and decoded `InstSettings`.
+- **Configure real EWB 5.12 knobs (persisted into `.ewb`):**
+  - `configure_oscilloscope(session_id, timebase?, x_pos?, display_mode?, trigger_source?, trigger_level?, trigger_edge?, ch_a_scale?, ch_a_y_pos?, ch_a_coupling?, ch_b_scale?, ch_b_y_pos?, ch_b_coupling?, expanded?)`
+  - `configure_bode_plotter(session_id, mode?, vertical_scale?, horizontal_scale?, freq_start?, freq_stop?, db_min?, db_max?, phase_min?, phase_max?, gain_min?, gain_max?)`
+  - `configure_multimeter(session_id, mode?, input_type?)`
+  - `configure_funcgen(session_id, waveform?, frequency?, duty_cycle?, amplitude?, offset?)`
+- **One-shot live capture of a floating instrument:**
+  ```text
+  screenshot_instrument(
+      instrument="oscilloscope",
+      session_id=sid,
+      run_simulation=True,
+      settle_s=2.0,
+      output_path="/path/scope.png",
+      mode="headless",
+      crop="instrument",   # or "circuit" for schematic + oscilloscope side-by-side!
+  )
+  ```
+  Headless `Ctrl+G` simulation toggling works automatically via built-in `libX11`+`libXtst` (no `xdotool` required).
+
+## 4. Recommended Live Screenshot Flow
 ```text
 1. save_circuit(sid, "/path/to/circuit.ewb")
 2. open_in_ewb(circuit_path="/path/to/circuit.ewb", mode="headless", restart=True)
@@ -272,7 +302,7 @@ run_in_ewb(session_id=sid, mode="headless", settle_s=1.5,
            screenshot_path="/path/to/running.png", crop="circuit")
 ```
 
-## 4. Keyboard Shortcuts (`send_ewb_shortcut`)
+## 5. Keyboard Shortcuts (`send_ewb_shortcut`)
 - Toggle simulation ON/OFF: `send_ewb_shortcut(mods="CTRL", key="G")`
 - Pause / resume: `send_ewb_shortcut(mods="", key="F9")`
 - Toggle switches (space-keyed): `send_ewb_shortcut(mods="", key="space")`
@@ -359,8 +389,9 @@ _PITFALLS_MD = """\
    - `grim` captures the visible compositor output, so switching workspaces hides EWB.
    - **Fix:** Use `open_in_ewb(..., mode="headless")` + `screenshot_ewb(crop="circuit")` for background screenshots, and call `stop_ewb()` afterwards.
 
-8. **Forgetting `crop="full"` when inspecting open instrument dialogs**
-   - `crop="circuit"` (default) removes the EWB frame and trims tightly to the schematic, which can crop floating instrument panels if positioned outside the circuit area. Use `crop="full"` when you need the whole `1280x960` EWB desktop.
+8. **Capturing floating instrument windows cleanly**
+   - To open an Oscilloscope/Bode/Multimeter window automatically on EWB launch, call `open_instrument_window(sid, "oscilloscope")` (and `configure_oscilloscope(...)` for exact timebase/V-div/coupling).
+   - Use `screenshot_instrument(..., crop="instrument")` to crop ONLY the floating instrument panel, or `crop="circuit"` (after `arrange_instrument_windows`) to capture the schematic and floating panel cleanly side-by-side without UI chrome.
 
 9. **Platform note (Linux vs Windows)**
    - Everything except live Wine GUI control (`open_in_ewb`, `run_in_ewb`, `screenshot_ewb`, `send_ewb_shortcut`, `ewb_gui_status`, `stop_ewb`) is pure Python (+ optional `ngspice`) and portable across OSes.

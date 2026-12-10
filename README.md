@@ -16,7 +16,7 @@ Full-cycle **MCP server**, native `.ewb` codec, SPICE/MNA circuit simulator, SVG
 - **Live Wine Virtual Desktop Controller for Hyprland (`wine_launcher.py`, `gui_controller.py`):**
   - Dedicated isolated Wine prefix (`~/.local/share/ewb-mcp/wineprefix`, `win98`, `EWBFNT.FON`, `mfc42`/`msvcrt` overrides, `explorer /desktop=EWB512,1280x960`) so Hyprland stops tiling/scattering EWB's floating toolbars and instruments.
   - Supports `visible` (Hyprland `hyprctl dispatch sendshortcut` + `grim -g` window screenshots) and `headless` (`Xvfb` + `import`) modes.
-- **MCP Server (`server.py` / `ewb-mcp`):** 37 MCP tools, 8 built-in AI-agent guide resources (`ewb://guide/...`), and 4 workflow prompts over `stdio` (default) or `--http` (Streamable HTTP).
+- **MCP Server (`server.py` / `ewb-mcp`):** 46 MCP tools (including dedicated floating instrument window controls & cropped instrument screenshots), 8 built-in AI-agent guide resources (`ewb://guide/...`), and 4 workflow prompts over `stdio` (default) or `--http` (Streamable HTTP).
 
 ## Installation & Setup
 
@@ -85,13 +85,14 @@ windowrulev2 = center, class:^(explorer\.exe)$, title:^(EWB512 - Wine desktop)$
 
 ## MCP Tools, Resources & Prompts Reference
 
-### Tools (37)
+### Tools (46)
 
 | Group | Tools |
 | :--- | :--- |
 | **Built-in AI Agent Guide** | `get_usage_guide` (`overview`, `layout`, `pinouts`, `simulation`, `gui`, `recipes`, `pitfalls`, `all`) |
 | **Diagnostics & Catalog** | `doctor`, `list_components`, `search_models`, `get_model`, `list_example_circuits`, `inspect_ewb_file` |
 | **Workbench Sessions** | `create_session`, `open_circuit`, `list_sessions`, `get_session_state`, `close_session`, `add_component`, `add_instrument`, `configure_instrument`, `set_value`, `move_component`, `align_pin`, `set_display_options`, `remove_element`, `connect_pins`, `disconnect_pins`, `validate_circuit`, `save_circuit`, `render_preview` |
+| **Floating Instrument Windows** | `open_instrument_window`, `close_instrument_window`, `get_instrument_windows`, `arrange_instrument_windows`, `configure_oscilloscope`, `configure_bode_plotter`, `configure_multimeter`, `configure_funcgen`, `screenshot_instrument` |
 | **SPICE & Simulation** | `export_spice`, `import_spice`, `simulate_dc_op`, `simulate_dc_sweep`, `simulate_ac_bode`, `simulate_transient` |
 | **Live EWB GUI (Wine)** | `open_in_ewb`, `run_in_ewb`, `screenshot_ewb`, `send_ewb_shortcut`, `ewb_gui_status`, `stop_ewb` |
 
