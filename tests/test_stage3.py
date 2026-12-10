@@ -149,9 +149,9 @@ def test_simulate_real_toe1_ewb_multimeter() -> None:
 
 
 def test_transient_graceful_error_without_ngspice(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("shutil.which", lambda name: None)
+    monkeypatch.setattr("ewb_mcp.simulator.find_ngspice", lambda: None)
     mgr, sid = _build_divider_session()
-    with pytest.raises(SimulationError, match="pacman -S ngspice"):
+    with pytest.raises(SimulationError, match="ngspice"):
         simulate_transient(mgr.get(sid), stop_time="10ms")
 
 

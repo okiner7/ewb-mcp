@@ -56,7 +56,7 @@ def _load_rgb_bytes(png_path: pathlib.Path) -> tuple[int, int, bytes] | None:
     except Exception:
         pass
 
-    magick = shutil.which("magick") or shutil.which("convert")
+    magick = shutil.which("magick") or (None if is_windows() else shutil.which("convert"))
     if not magick:
         return None
     id_cmd = (
@@ -388,7 +388,7 @@ def crop_ewb_screenshot(
         pass
 
     # Fallback: ImageMagick CLI if Pillow is somehow absent
-    magick = shutil.which("magick") or shutil.which("convert")
+    magick = shutil.which("magick") or (None if is_windows() else shutil.which("convert"))
     if not magick:
         return png_path
     id_cmd = [magick, "identify", "-format", "%w %h", str(png_path)] if magick.endswith("magick") else ["identify", "-format", "%w %h", str(png_path)]

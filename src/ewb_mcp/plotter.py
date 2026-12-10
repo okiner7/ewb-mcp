@@ -7,6 +7,7 @@ import math
 import pathlib
 import shutil
 import subprocess
+import sys
 from typing import Any
 
 _TRACE_COLORS = (
@@ -32,7 +33,7 @@ def _rasterize_if_png(svg: str, output_path: pathlib.Path) -> pathlib.Path:
     svg_tmp = output_path.with_suffix(".svg")
     svg_tmp.write_text(svg, encoding="utf-8")
     rsvg = shutil.which("rsvg-convert")
-    magick = shutil.which("magick") or shutil.which("convert")
+    magick = shutil.which("magick") or (None if sys.platform.startswith("win") else shutil.which("convert"))
     if rsvg:
         subprocess.run([rsvg, "-o", str(output_path), str(svg_tmp)], check=True)
         svg_tmp.unlink(missing_ok=True)

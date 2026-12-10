@@ -6,6 +6,7 @@ import html
 import pathlib
 import shutil
 import subprocess
+import sys
 from collections import Counter
 
 from ewb_mcp.session import (
@@ -349,7 +350,7 @@ def render_preview(
         svg_tmp = out.with_suffix(".svg")
         svg_tmp.write_text(svg, encoding="utf-8")
         rsvg = shutil.which("rsvg-convert")
-        magick = shutil.which("magick") or shutil.which("convert")
+        magick = shutil.which("magick") or (None if sys.platform.startswith("win") else shutil.which("convert"))
         if rsvg:
             subprocess.run([rsvg, "-o", str(out), str(svg_tmp)], check=True)
             svg_tmp.unlink(missing_ok=True)

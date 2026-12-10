@@ -138,33 +138,26 @@ def test_configure_all_four_core_instruments_and_ewb_roundtrip(tmp_path: pathlib
 
 
 def test_detect_and_crop_floating_instrument_dialog(tmp_path: pathlib.Path) -> None:
-    magick = shutil.which("magick") or shutil.which("convert")
-    if not magick:
-        pytest.skip("ImageMagick not installed")
+    from PIL import Image, ImageDraw
 
     # Synthesize a 1280x960 EWB frame containing a realistic Win98 floating dialog at (200, 300)..(689, 486)
     img = tmp_path / "ewb_with_dialog.png"
-    subprocess.run(
-        [
-            magick,
-            "-size", "1280x960", "xc:white",
-            # Top EWB chrome bar
-            "-fill", "#0078d7", "-draw", "rectangle 0,90 1279,116",
-            # Floating Win98 dialog outer 3D bevel + shadow
-            "-fill", "rgb(227,227,227)", "-draw", "rectangle 200,300 689,486",
-            "-fill", "rgb(255,255,255)", "-draw", "rectangle 201,301 688,485",
-            "-fill", "rgb(245,245,245)", "-draw", "rectangle 202,302 687,484",
-            # Dialog body
-            "-fill", "rgb(192,192,192)", "-draw", "rectangle 203,328 686,483",
-            # Inactive Win98 titlebar (25px tall: y=303..327)
-            "-fill", "rgb(128,128,128)", "-draw", "rectangle 203,303 686,327",
-            # Bottom outer shadow line (y=485 bevel + y=486 dark shadow)
-            "-fill", "rgb(166,166,166)", "-draw", "line 200,485 689,485",
-            "-fill", "rgb(106,106,106)", "-draw", "line 200,486 689,486",
-            str(img),
-        ],
-        check=True,
-    )
+    im = Image.new("RGB", (1280, 960), (255, 255, 255))
+    draw = ImageDraw.Draw(im)
+    # Top EWB chrome bar
+    draw.rectangle([0, 90, 1279, 116], fill=(0, 120, 215))
+    # Floating Win98 dialog outer 3D bevel + shadow
+    draw.rectangle([200, 300, 689, 486], fill=(227, 227, 227))
+    draw.rectangle([201, 301, 688, 485], fill=(255, 255, 255))
+    draw.rectangle([202, 302, 687, 484], fill=(245, 245, 245))
+    # Dialog body
+    draw.rectangle([203, 328, 686, 483], fill=(192, 192, 192))
+    # Inactive Win98 titlebar (25px tall: y=303..327)
+    draw.rectangle([203, 303, 686, 327], fill=(128, 128, 128))
+    # Bottom outer shadow line (y=485 bevel + y=486 dark shadow)
+    draw.line([(200, 485), (689, 485)], fill=(166, 166, 166))
+    draw.line([(200, 486), (689, 486)], fill=(106, 106, 106))
+    im.save(str(img), format="PNG")
 
     boxes = detect_floating_instrument_boxes(img)
     assert len(boxes) == 1
@@ -178,8 +171,8 @@ def test_detect_and_crop_floating_instrument_dialog(tmp_path: pathlib.Path) -> N
     shutil.copy2(img, cropped)
     crop_ewb_screenshot(cropped, crop="instrument", padding=4, border=1)
 
-    id_cmd = [magick, "identify", "-format", "%w %h", str(cropped)] if magick.endswith("magick") else ["identify", "-format", "%w %h", str(cropped)]
-    w, h = map(int, subprocess.check_output(id_cmd, text=True).strip().split())
+    with Image.open(cropped) as c_im:
+        w, h = c_im.size
     # Expected ~490 + 10 = 500 wide, ~187 + 10 = 197 tall
     assert 485 <= w <= 515
     assert 185 <= h <= 210

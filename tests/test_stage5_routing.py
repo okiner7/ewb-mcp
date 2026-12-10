@@ -63,34 +63,20 @@ def test_router_waypoints_and_perimeter_routes() -> None:
     assert any(d == DIR_DOWN for d, _ in w_wp.segs)
 
 
-@pytest.mark.skipif(not (shutil.which("magick") or shutil.which("convert")), reason="ImageMagick not installed")
 def test_crop_ewb_screenshot_removes_ui_chrome(tmp_path: pathlib.Path) -> None:
-    magick = shutil.which("magick") or shutil.which("convert")
-    assert magick
+    from PIL import Image, ImageDraw
+
     img = tmp_path / "fake_ewb.png"
     # Synthetic 1280x960 EWB window: gray top toolbar, gray bottom bar, white canvas, small black circuit rect
-    subprocess.run(
-        [
-            magick,
-            "-size",
-            "1280x960",
-            "xc:white",
-            "-fill",
-            "#808080",
-            "-draw",
-            "rectangle 0,0 1280,115",
-            "-draw",
-            "rectangle 0,880 1280,960",
-            "-fill",
-            "black",
-            "-draw",
-            "rectangle 300,300 500,450",
-            str(img),
-        ],
-        check=True,
-    )
+    im = Image.new("RGB", (1280, 960), (255, 255, 255))
+    draw = ImageDraw.Draw(im)
+    draw.rectangle([0, 0, 1279, 115], fill=(128, 128, 128))
+    draw.rectangle([0, 880, 1279, 959], fill=(128, 128, 128))
+    draw.rectangle([300, 300, 500, 450], fill=(0, 0, 0))
+    im.save(str(img), format="PNG")
+
     crop_ewb_screenshot(img, crop="circuit", padding=20, border=1)
-    id_cmd = [magick, "identify", "-format", "%w %h", str(img)] if magick.endswith("magick") else ["identify", "-format", "%w %h", str(img)]
-    w, h = map(int, subprocess.check_output(id_cmd, text=True).strip().split())
+    with Image.open(img) as cropped:
+        w, h = cropped.size
     # Original black box is 201x151 + 2*20 padding + 2*1 border -> ~243x193 (way smaller than 1280x960!)
     assert 220 <= w <= 260 and 170 <= h <= 210
