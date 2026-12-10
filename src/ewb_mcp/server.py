@@ -29,6 +29,18 @@ from ewb_mcp.catalog import (
     list_example_circuits as _list_example_circuits,
 )
 from ewb_mcp.codec import EncryptionType, decode_ewb_file
+from ewb_mcp.guide import (
+    GUIDE_SECTIONS,
+    GuideTopic,
+    SERVER_INSTRUCTIONS,
+    VALID_TOPICS,
+    get_guide_markdown,
+    get_guide_payload,
+    prompt_analyze_ewb_file,
+    prompt_build_circuit,
+    prompt_debug_layout,
+    prompt_recreate_from_image,
+)
 from ewb_mcp.gui_controller import CropMode, EWBGuiController
 from ewb_mcp.plotter import plot_bode, plot_waveform
 from ewb_mcp.renderer import render_preview as _render_preview
@@ -71,14 +83,89 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
     rt = _WorkbenchRuntime(cfg)
     mcp = _MCPServer(
         name="ewb-mcp",
-        instructions=(
-            "Electronics Workbench 5.12 (EWB) workbench MCP server. "
-            "Build circuits step-by-step with create_session -> add_component / add_instrument -> "
-            "connect_pins -> validate_circuit -> render_preview / simulate_* / save_circuit, "
-            "or open existing .ewb files with open_circuit and control live EWB in Wine via "
-            "open_in_ewb / run_in_ewb / screenshot_ewb."
-        ),
+        instructions=SERVER_INSTRUCTIONS,
     )
+
+    # ------------------------------------------------------------------
+    # 0. AI Agent Guide (Tool, MCP Resources, and MCP Prompts)
+    # ------------------------------------------------------------------
+
+    @mcp.tool()
+    def get_usage_guide(topic: GuideTopic = "overview") -> dict[str, Any]:
+        """Return the built-in ewb-mcp AI agent guide for a topic ('overview', 'layout', 'pinouts', 'simulation', 'gui', 'recipes', 'pitfalls', or 'all')."""
+        return get_guide_payload(topic=topic)
+
+    @mcp.resource(
+        "ewb://guide/all",
+        name="ewb_guide_all",
+        description="Complete ewb-mcp AI agent guide (all sections combined).",
+        mime_type="text/markdown",
+    )
+    def resource_guide_all() -> str:
+        return get_guide_markdown("all")
+
+    def _register_guide_resource(topic_key: str) -> None:
+        sec = GUIDE_SECTIONS[topic_key]
+
+        @mcp.resource(
+            sec.uri,
+            name=f"ewb_guide_{sec.topic}",
+            description=f"{sec.title}: {sec.summary}",
+            mime_type="text/markdown",
+        )
+        def _read_section() -> str:
+            return get_guide_markdown(topic_key)
+
+    for _topic_key in VALID_TOPICS:
+        _register_guide_resource(_topic_key)
+
+    @mcp.prompt(
+        name="build_circuit",
+        description="Design, build, validate, simulate, and render an EWB 5.12 circuit from a specification.",
+    )
+    def prompt_build_circuit_handler(
+        specification: str,
+        include_simulation: bool = True,
+        render_live_ewb: bool = True,
+    ) -> str:
+        return prompt_build_circuit(
+            specification=specification,
+            include_simulation=include_simulation,
+            render_live_ewb=render_live_ewb,
+        )
+
+    @mcp.prompt(
+        name="recreate_circuit_from_image",
+        description="Recreate a reference schematic image cleanly in EWB 5.12 with straight orthogonal wires and cropped screenshot verification.",
+    )
+    def prompt_recreate_from_image_handler(
+        description: str = "",
+        show_labels: bool = False,
+    ) -> str:
+        return prompt_recreate_from_image(
+            description=description,
+            show_labels=show_labels,
+        )
+
+    @mcp.prompt(
+        name="analyze_ewb_file",
+        description="Decode, inspect, simulate, and explain an existing `.ewb` circuit file.",
+    )
+    def prompt_analyze_ewb_file_handler(
+        file_path: str,
+        analysis_goal: str = "full DC operating point, AC/Bode response, and circuit explanation",
+    ) -> str:
+        return prompt_analyze_ewb_file(
+            file_path=file_path,
+            analysis_goal=analysis_goal,
+        )
+
+    @mcp.prompt(
+        name="debug_circuit_layout",
+        description="Audit pin coordinates, fix rotations/junctions, and straighten wires in an active ewb-mcp session.",
+    )
+    def prompt_debug_layout_handler(session_id: str) -> str:
+        return prompt_debug_layout(session_id=session_id)
 
     # ------------------------------------------------------------------
     # 1. Diagnostics & Catalog
@@ -218,7 +305,7 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
         freq: str | float | int | None = None,
         phase: float | None = None,
     ) -> dict[str, Any]:
-        """Add a component (e.g. resistor, capacitor, inductor, dc_voltage, ac_voltage, ground, diode, bjt_npn, opamp, nand2, 555) to a session."""
+        """Add a component (resistor, capacitor, inductor, connector, dc_voltage, ac_voltage, ground, diode, bjt_npn, opamp, nand2, 555, ...). Uses Cartesian +Y UP; use rotation=7 for vertical passives (pin 1 TOP, pin 2 BOTTOM). Returns exact pin (x, y) coords."""
         el = rt.sessions.get(session_id).add_component(
             component_type=component_type,
             ref_id=ref_id,
@@ -240,7 +327,7 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
         x: int | None = None,
         y: int | None = None,
     ) -> dict[str, Any]:
-        """Add a virtual EWB instrument (multimeter, oscilloscope, function_generator, bode_plotter, word_generator, logic_analyzer, logic_converter)."""
+        """Add a virtual EWB instrument (multimeter, oscilloscope, function_generator, bode_plotter, word_generator, logic_analyzer, logic_converter). Returns exact pin (x, y) coords."""
         el = rt.sessions.get(session_id).add_instrument(
             instrument_type=instrument_type,
             ref_id=ref_id,
@@ -286,9 +373,44 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
         y: int,
         rotation: int | None = None,
     ) -> dict[str, Any]:
-        """Move and/or rotate an element on the schematic canvas and reroute attached wires."""
+        """Move and/or rotate an element on the schematic canvas and reroute attached wires. Returns updated exact pin (x, y) coords."""
         el = rt.sessions.get(session_id).move_component(ref_id=ref_id, x=x, y=y, rotation=rotation)
         return el.to_summary()
+
+    @mcp.tool()
+    def align_pin(
+        session_id: str,
+        ref_id: str,
+        pin: int | str,
+        target_x: int,
+        target_y: int,
+        rotation: int | None = None,
+    ) -> dict[str, Any]:
+        """Position (and optionally rotate) an element so its specified pin sits at exact EWB Cartesian `(target_x, target_y)` and reroute attached wires."""
+        el = rt.sessions.get(session_id).align_pin(
+            ref_id=ref_id,
+            pin=pin,
+            target_x=target_x,
+            target_y=target_y,
+            rotation=rotation,
+        )
+        return el.to_summary()
+
+    @mcp.tool()
+    def set_display_options(
+        session_id: str,
+        zoom: int | None = None,
+        show_values: bool | None = None,
+        show_labels: bool | None = None,
+        show_models: bool | None = None,
+    ) -> dict[str, Any]:
+        """Update EWB ZoomFactor (e.g. 100) and Preferences.Mode flags (show_values, show_labels/RefIDs, show_models)."""
+        return rt.sessions.get(session_id).set_display_options(
+            zoom=zoom,
+            show_values=show_values,
+            show_labels=show_labels,
+            show_models=show_models,
+        )
 
     @mcp.tool()
     def remove_element(session_id: str, ref_id: str) -> dict[str, Any]:

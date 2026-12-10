@@ -129,6 +129,10 @@ class ElementInstance:
 
     def to_summary(self) -> dict[str, Any]:
         spec = self.spec
+        pins_out: list[dict[str, Any]] = []
+        for p in (spec.pins if spec else ()):
+            px, py, _ = ewb_pin_geometry(self, p.index)
+            pins_out.append({"index": p.index, "name": p.name, "x": px, "y": py})
         return {
             "ref_id": self.ref_id,
             "type_id": self.type_id,
@@ -138,10 +142,7 @@ class ElementInstance:
             "rotation": self.rotation,
             "value": self.display_value(),
             "model": self.model_name,
-            "pins": [
-                {"index": p.index, "name": p.name}
-                for p in (spec.pins if spec else ())
-            ],
+            "pins": pins_out,
         }
 
 

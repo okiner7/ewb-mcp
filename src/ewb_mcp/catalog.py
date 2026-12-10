@@ -709,8 +709,8 @@ COMPONENT_SPECS: tuple[ComponentSpec, ...] = (
         pins=(
             PinSpec(0, "A", -24, 28),
             PinSpec(1, "B", -8, 28),
-            PinSpec(2, "G", 8, 28),
-            PinSpec(3, "T", 24, 28),
+            PinSpec(2, "T", 8, 28),
+            PinSpec(3, "G", 24, 28),
         ),
         aliases=("scope", "osc"),
         width=92,

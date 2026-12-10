@@ -16,7 +16,7 @@ Full-cycle **MCP server**, native `.ewb` codec, SPICE/MNA circuit simulator, SVG
 - **Live Wine Virtual Desktop Controller for Hyprland (`wine_launcher.py`, `gui_controller.py`):**
   - Dedicated isolated Wine prefix (`~/.local/share/ewb-mcp/wineprefix`, `win98`, `EWBFNT.FON`, `mfc42`/`msvcrt` overrides, `explorer /desktop=EWB512,1280x960`) so Hyprland stops tiling/scattering EWB's floating toolbars and instruments.
   - Supports `visible` (Hyprland `hyprctl dispatch sendshortcut` + `grim -g` window screenshots) and `headless` (`Xvfb` + `import`) modes.
-- **MCP Server (`server.py` / `ewb-mcp`):** 34 MCP tools over `stdio` (default) or `--http` (Streamable HTTP).
+- **MCP Server (`server.py` / `ewb-mcp`):** 37 MCP tools, 8 built-in AI-agent guide resources (`ewb://guide/...`), and 4 workflow prompts over `stdio` (default) or `--http` (Streamable HTTP).
 
 ## Installation & Setup
 
@@ -83,11 +83,34 @@ windowrulev2 = float, class:^(explorer\.exe)$, title:^(EWB512 - Wine desktop)$
 windowrulev2 = center, class:^(explorer\.exe)$, title:^(EWB512 - Wine desktop)$
 ```
 
-## MCP Tools Reference
+## MCP Tools, Resources & Prompts Reference
+
+### Tools (37)
 
 | Group | Tools |
 | :--- | :--- |
+| **Built-in AI Agent Guide** | `get_usage_guide` (`overview`, `layout`, `pinouts`, `simulation`, `gui`, `recipes`, `pitfalls`, `all`) |
 | **Diagnostics & Catalog** | `doctor`, `list_components`, `search_models`, `get_model`, `list_example_circuits`, `inspect_ewb_file` |
-| **Workbench Sessions** | `create_session`, `open_circuit`, `list_sessions`, `get_session_state`, `close_session`, `add_component`, `add_instrument`, `configure_instrument`, `set_value`, `move_component`, `remove_element`, `connect_pins`, `disconnect_pins`, `validate_circuit`, `save_circuit`, `render_preview` |
+| **Workbench Sessions** | `create_session`, `open_circuit`, `list_sessions`, `get_session_state`, `close_session`, `add_component`, `add_instrument`, `configure_instrument`, `set_value`, `move_component`, `align_pin`, `set_display_options`, `remove_element`, `connect_pins`, `disconnect_pins`, `validate_circuit`, `save_circuit`, `render_preview` |
 | **SPICE & Simulation** | `export_spice`, `import_spice`, `simulate_dc_op`, `simulate_dc_sweep`, `simulate_ac_bode`, `simulate_transient` |
 | **Live EWB GUI (Wine)** | `open_in_ewb`, `run_in_ewb`, `screenshot_ewb`, `send_ewb_shortcut`, `ewb_gui_status`, `stop_ewb` |
+
+### Built-in Guide Resources (`ewb://guide/...`)
+
+`ewb-mcp` ships concise handshake `instructions` plus full Markdown documentation exposed as both MCP Resources and the `get_usage_guide(topic)` tool:
+
+- `ewb://guide/all` — complete combined guide
+- `ewb://guide/overview` — tool lifecycle, sessions, preview vs live EWB
+- `ewb://guide/layout` — Cartesian `+Y` UP coordinates, `rotation=7`, `align_pin`, `CONN` junctions, `route`/`waypoints`, display options
+- `ewb://guide/pinouts` — verified pin names/indices/offsets for passives, semiconductors, virtual instruments, `ExtComp`, and `MODELS/`
+- `ewb://guide/simulation` — `ngspice` vs pure-Python MNA solver, DC/AC Bode/Transient workflows
+- `ewb://guide/gui` — Wine Virtual Desktop (`headless` vs `visible`), `crop="circuit"|"canvas"|"full"`, shortcuts
+- `ewb://guide/recipes` — step-by-step recipes (recreating a circuit from a reference image, BJT amplifier, RC filter, editing `.ewb`)
+- `ewb://guide/pitfalls` — common EWB 5.12 traps and fixes
+
+### MCP Workflow Prompts (4)
+
+- `build_circuit` — design, assemble, validate, simulate, and render a circuit from a specification
+- `recreate_circuit_from_image` — recreate a reference schematic screenshot cleanly with straight orthogonal wires
+- `analyze_ewb_file` — decode, inspect, simulate, and explain an existing `.ewb` file
+- `debug_circuit_layout` — audit pin coordinates, fix rotations/junctions, and straighten wires in an active session

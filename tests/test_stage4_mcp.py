@@ -38,6 +38,7 @@ def test_mcp_server_tool_registration_and_full_workflow(tmp_path: pathlib.Path) 
         tools = await mcp.list_tools()
         names = {t.name for t in tools}
         expected = {
+            "get_usage_guide",
             "doctor",
             "list_components",
             "search_models",
@@ -54,6 +55,8 @@ def test_mcp_server_tool_registration_and_full_workflow(tmp_path: pathlib.Path) 
             "configure_instrument",
             "set_value",
             "move_component",
+            "align_pin",
+            "set_display_options",
             "remove_element",
             "connect_pins",
             "disconnect_pins",
@@ -75,6 +78,63 @@ def test_mcp_server_tool_registration_and_full_workflow(tmp_path: pathlib.Path) 
         }
         assert expected.issubset(names)
 
+        # Verify built-in AI guide tool
+        guide_layout = _extract_json_result(
+            await mcp.call_tool("get_usage_guide", {"topic": "layout"})
+        )
+        assert guide_layout["topic"] == "layout"
+        assert "rotation=7" in guide_layout["content"]
+        assert len(guide_layout["available_topics"]) == 7
+
+        guide_all = _extract_json_result(
+            await mcp.call_tool("get_usage_guide", {"topic": "all"})
+        )
+        assert guide_all["topic"] == "all"
+        assert "Common EWB 5.12 Pitfalls" in guide_all["content"]
+        assert "Recipe 1" in guide_all["content"]
+
+        # Verify MCP Resources (ewb://guide/...)
+        resources = await mcp.list_resources()
+        res_uris = {str(r.uri) for r in resources}
+        for uri in (
+            "ewb://guide/all",
+            "ewb://guide/overview",
+            "ewb://guide/layout",
+            "ewb://guide/pinouts",
+            "ewb://guide/simulation",
+            "ewb://guide/gui",
+            "ewb://guide/recipes",
+            "ewb://guide/pitfalls",
+        ):
+            assert uri in res_uris
+
+        read_pinouts = await mcp.read_resource("ewb://guide/pinouts")
+        pinouts_text = "\n".join(
+            getattr(item, "content", getattr(item, "text", str(item)))
+            for item in read_pinouts
+        )
+        assert "oscilloscope" in pinouts_text
+        assert "function_generator" in pinouts_text
+
+        # Verify MCP Prompts
+        prompts = await mcp.list_prompts()
+        prompt_names = {p.name for p in prompts}
+        assert {
+            "build_circuit",
+            "recreate_circuit_from_image",
+            "analyze_ewb_file",
+            "debug_circuit_layout",
+        }.issubset(prompt_names)
+
+        p_res = await mcp.get_prompt(
+            "recreate_circuit_from_image",
+            {"description": "Colpitts oscillator", "show_labels": True},
+        )
+        p_text = p_res.messages[0].content.text
+        assert "rotation=7" in p_text
+        assert "Colpitts oscillator" in p_text
+        assert "show_labels=True" in p_text
+
         # Build an RC filter step-by-step via MCP tool calls
         created = _extract_json_result(
             await mcp.call_tool("create_session", {"name": "mcp_rc", "description": "MCP test filter"})
@@ -82,10 +142,37 @@ def test_mcp_server_tool_registration_and_full_workflow(tmp_path: pathlib.Path) 
         sid = created["session_id"]
 
         await mcp.call_tool("add_component", {"session_id": sid, "component_type": "ac_voltage", "ref_id": "V1", "value": "1V", "freq": "1kHz"})
-        await mcp.call_tool("add_component", {"session_id": sid, "component_type": "resistor", "ref_id": "R1", "value": "1.5915k"})
-        await mcp.call_tool("add_component", {"session_id": sid, "component_type": "capacitor", "ref_id": "C1", "value": "100nF"})
+        r1 = _extract_json_result(
+            await mcp.call_tool("add_component", {"session_id": sid, "component_type": "resistor", "ref_id": "R1", "value": "1.5915k"})
+        )
+        # Verify exact pin coordinates are returned on elements
+        assert all("x" in p and "y" in p for p in r1["pins"])
+
+        await mcp.call_tool("add_component", {"session_id": sid, "component_type": "capacitor", "ref_id": "C1", "value": "100nF", "rotation": 7})
+        c1_aligned = _extract_json_result(
+            await mcp.call_tool(
+                "align_pin",
+                {"session_id": sid, "ref_id": "C1", "pin": "1", "target_x": 1120, "target_y": 820, "rotation": 7},
+            )
+        )
+        assert c1_aligned["pins"][0] == {"index": 0, "name": "1", "x": 1120, "y": 820}
+
+        disp = _extract_json_result(
+            await mcp.call_tool(
+                "set_display_options",
+                {"session_id": sid, "zoom": 100, "show_values": True, "show_labels": True},
+            )
+        )
+        assert disp["zoom"] == 100 and disp["show_labels"] is True and disp["show_values"] is True
+
         await mcp.call_tool("add_component", {"session_id": sid, "component_type": "ground", "ref_id": "GND1"})
         await mcp.call_tool("add_instrument", {"session_id": sid, "instrument_type": "bode_plotter", "ref_id": "Bode1"})
+        osc = _extract_json_result(
+            await mcp.call_tool("add_instrument", {"session_id": sid, "instrument_type": "oscilloscope", "ref_id": "Scope1", "x": 1200, "y": 900})
+        )
+        assert [p["name"] for p in osc["pins"]] == ["A", "B", "T", "G"]
+        assert osc["pins"][3]["x"] == 1240 and osc["pins"][3]["y"] == 909
+        await mcp.call_tool("remove_element", {"session_id": sid, "ref_id": "Scope1"})
 
         await mcp.call_tool("connect_pins", {"session_id": sid, "from_ref": "V1", "from_pin": "+", "to_ref": "R1", "to_pin": "1"})
         await mcp.call_tool("connect_pins", {"session_id": sid, "from_ref": "R1", "from_pin": "2", "to_ref": "C1", "to_pin": "1"})
@@ -179,15 +266,38 @@ def test_stdio_jsonrpc_handshake() -> None:
         )
         r1 = recv()
         assert r1["id"] == 1 and r1["result"]["serverInfo"]["name"] == "ewb-mcp"
+        assert "rotation=7" in r1["result"]["instructions"]
+        assert "get_usage_guide" in r1["result"]["instructions"]
 
         send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         r2 = recv()
-        assert r2["id"] == 2 and len(r2["result"]["tools"]) >= 34
+        assert r2["id"] == 2 and len(r2["result"]["tools"]) >= 37
 
         send({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "doctor", "arguments": {}}})
         r3 = recv()
         assert r3["id"] == 3 and "result" in r3
+
+        send({"jsonrpc": "2.0", "id": 4, "method": "resources/list", "params": {}})
+        r4 = recv()
+        assert r4["id"] == 4 and len(r4["result"]["resources"]) >= 8
+
+        send({"jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": {"uri": "ewb://guide/layout"}})
+        r5 = recv()
+        assert r5["id"] == 5 and "rotation=7" in r5["result"]["contents"][0]["text"]
+
+        send({"jsonrpc": "2.0", "id": 6, "method": "prompts/list", "params": {}})
+        r6 = recv()
+        assert r6["id"] == 6 and len(r6["result"]["prompts"]) >= 4
+
+        send({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "prompts/get",
+            "params": {"name": "build_circuit", "arguments": {"specification": "1 kHz RC filter"}},
+        })
+        r7 = recv()
+        assert r7["id"] == 7 and "1 kHz RC filter" in r7["result"]["messages"][0]["content"]["text"]
 
         proc.stdin.close()
         proc.wait(timeout=10)
