@@ -16,7 +16,7 @@ Cross-platform **MCP server**, native `.ewb` codec, SPICE/MNA circuit simulator,
 - **Cross-Platform Live EWB 5.12 GUI Controller (`gui_controller.py`, `win32_gui.py`, `wine_launcher.py`):**
   - **Windows 10/11 (native):** launches `WEWB32.EXE` directly, controls shortcuts/simulation via Win32 `ctypes` (`user32`/`gdi32`), and captures occluded or foreground windows via `PrintWindow` + `Pillow` (both `mode="headless"` and `mode="visible"` work seamlessly without Wine or Xvfb).
   - **Linux (Hyprland / X11 / Headless):** dedicated isolated Wine prefix (`~/.local/share/ewb-mcp/wineprefix`, `win98`, `EWBFNT.FON`, `mfc42`/`msvcrt` overrides, `explorer /desktop=EWB512,1280x960`) with `visible` (`hyprctl` + `grim`) and `headless` (`Xvfb` + built-in `libX11`/`libXtst` + `import`) modes.
-- **MCP Server (`server.py` / `ewb-mcp`):** 46 MCP tools, 8 built-in AI-agent guide resources (`ewb://guide/...`), and 4 workflow prompts over `stdio` (default) or `--http` (Streamable HTTP).
+- **MCP Server (`server.py` / `ewb-mcp`):** 47 MCP tools (including 1-call batch `build_circuit`, layout validation, auto-embedded `Circuit.Models`, optional inline `ImageContent`, and floating instrument window controls), 8 built-in AI-agent guide resources (`ewb://guide/...`), and 4 workflow prompts over `stdio` (default) or `--http` (Streamable HTTP).
 
 ---
 
@@ -181,13 +181,13 @@ windowrulev2 = center, class:^(explorer\.exe)$, title:^(EWB512 - Wine desktop)$
 
 ## MCP Tools, Resources & Prompts Reference
 
-### Tools (46)
+### Tools (47)
 
 | Group | Tools |
 | :--- | :--- |
 | **Built-in AI Agent Guide** | `get_usage_guide` (`overview`, `layout`, `pinouts`, `simulation`, `gui`, `recipes`, `pitfalls`, `all`) |
 | **Diagnostics & Catalog** | `doctor`, `list_components`, `search_models`, `get_model`, `list_example_circuits`, `inspect_ewb_file` |
-| **Workbench Sessions** | `create_session`, `open_circuit`, `list_sessions`, `get_session_state`, `close_session`, `add_component`, `add_instrument`, `configure_instrument`, `set_value`, `move_component`, `align_pin`, `set_display_options`, `remove_element`, `connect_pins`, `disconnect_pins`, `validate_circuit`, `save_circuit`, `render_preview` |
+| **Workbench Sessions** | `build_circuit` (1-call batch), `create_session`, `open_circuit`, `list_sessions`, `get_session_state`, `close_session`, `add_component`, `add_instrument`, `configure_instrument`, `set_value`, `move_component`, `align_pin`, `set_display_options`, `remove_element`, `connect_pins`, `disconnect_pins`, `validate_circuit`, `save_circuit`, `render_preview` |
 | **Floating Instrument Windows** | `open_instrument_window`, `close_instrument_window`, `get_instrument_windows`, `arrange_instrument_windows`, `configure_oscilloscope`, `configure_bode_plotter`, `configure_multimeter`, `configure_funcgen`, `screenshot_instrument` |
 | **SPICE & Simulation** | `export_spice`, `import_spice`, `simulate_dc_op`, `simulate_dc_sweep`, `simulate_ac_bode`, `simulate_transient` |
 | **Live EWB GUI (Windows & Linux)** | `open_in_ewb`, `run_in_ewb`, `screenshot_ewb`, `send_ewb_shortcut`, `ewb_gui_status`, `stop_ewb` |

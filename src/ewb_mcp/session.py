@@ -48,6 +48,7 @@ from ewb_mcp.router import (
     DIR_RIGHT,
     DIR_UP,
     RouteStyle,
+    ewb_element_bbox,
     ewb_pin_geometry,
     route_wire,
 )
@@ -1072,17 +1073,49 @@ class CircuitSession:
                 )
             )
 
-        # 2. Track connected pins
+        # 2. Track connected pins & per-pin wire counts
         connected_pins: set[tuple[str, int]] = set()
+        pin_wire_counts: dict[tuple[str, int], int] = {}
         for w in self.wires:
-            connected_pins.add((w.from_ref, w.from_pin))
-            connected_pins.add((w.to_ref, w.to_pin))
+            for key in ((w.from_ref, w.from_pin), (w.to_ref, w.to_pin)):
+                connected_pins.add(key)
+                pin_wire_counts[key] = pin_wire_counts.get(key, 0) + 1
 
-        # 3. Element-level checks
+        # 3. Element-level electrical & layout checks
+        _vertical_passives = frozenset({"resistor", "capacitor", "inductor", "diode", "zener", "led"})
         for el in self.elements:
             spec = el.spec
-            if el.type_id in ("connector", "node_marker"):
+
+            # Layout check: duplicate wires attached to the same directional pin of a connector (CONN)
+            if el.type_id == "connector":
+                used_pins = {p_idx for (r_id, p_idx), cnt in pin_wire_counts.items() if r_id == el.ref_id and cnt > 0}
+                for p_idx in range(4):
+                    cnt = pin_wire_counts.get((el.ref_id, p_idx), 0)
+                    if cnt > 1 and len(used_pins) < 4:
+                        pname = spec.pins[p_idx].name if spec and p_idx < len(spec.pins) else str(p_idx)
+                        issues.append(
+                            ValidationIssue(
+                                "warning",
+                                "DUPLICATE_CONNECTOR_PIN",
+                                f"Connector {el.ref_id}.{pname} has {cnt} wires attached while another directional pin is free; split branches across left/up/right/down for straight wiring.",
+                                [el.ref_id],
+                            )
+                        )
                 continue
+
+            if el.type_id == "node_marker":
+                continue
+
+            # Layout check: rotation=1 on vertical two-pin passives causes wire loops in EWB 5.12
+            if el.type_id in _vertical_passives and el.rotation == 1:
+                issues.append(
+                    ValidationIssue(
+                        "warning",
+                        "ROTATION_1_VERTICAL_PASSIVE",
+                        f"{el.ref_id} ({el.type_id}) uses rotation=1 (pin 1 on BOTTOM, pin 2 on TOP). Prefer rotation=7 (pin 1 TOP, pin 2 BOTTOM) to avoid wire loops.",
+                        [el.ref_id],
+                    )
+                )
 
             # Value checks for passives
             if el.type_id in ("resistor", "capacitor", "inductor"):
@@ -1135,14 +1168,136 @@ class CircuitSession:
                         )
                     )
 
+        # 4. Layout check: overlapping component bodies (ignoring connectors & node markers)
+        body_els = [e for e in self.elements if e.type_id not in ("connector", "node_marker")]
+        bboxes = [(e, ewb_element_bbox(e)) for e in body_els]
+        for i in range(len(bboxes)):
+            e1, (ax0, ay0, ax1, ay1) = bboxes[i]
+            for j in range(i + 1, len(bboxes)):
+                e2, (bx0, by0, bx1, by1) = bboxes[j]
+                if ax0 < bx1 and ax1 > bx0 and ay0 < by1 and ay1 > by0:
+                    issues.append(
+                        ValidationIssue(
+                            "warning",
+                            "OVERLAPPING_ELEMENTS",
+                            f"Component bodies of {e1.ref_id} and {e2.ref_id} overlap on the schematic canvas.",
+                            [e1.ref_id, e2.ref_id],
+                        )
+                    )
+
         return issues
 
-    def to_ewb_tree(self) -> EWBBlock:
-        """Build a native EWB 5.12 Project_5_1 EWBBlock from the current session."""
+    def build_batch(
+        self,
+        *,
+        elements: list[dict[str, Any]] | None = None,
+        aligns: list[dict[str, Any]] | None = None,
+        wires: list[dict[str, Any]] | None = None,
+        display_options: dict[str, Any] | None = None,
+        instrument_configs: dict[str, dict[str, Any]] | None = None,
+        open_windows: list[str | dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Assemble multiple components, instruments, pin alignments, wires, and display/window settings in one call."""
+        if display_options:
+            self.set_display_options(
+                zoom=display_options.get("zoom"),
+                show_values=display_options.get("show_values"),
+                show_labels=display_options.get("show_labels"),
+                show_models=display_options.get("show_models"),
+            )
+
+        added_elements: list[dict[str, Any]] = []
+        for item in (elements or []):
+            kind = str(item.get("kind", "")).strip().lower()
+            comp_type = item.get("type") or item.get("component_type") or item.get("instrument_type")
+            if not comp_type:
+                raise ValueError(f"Element entry missing 'type': {item!r}")
+            spec = resolve_spec(str(comp_type))
+            if kind == "instrument" or spec.element_kind == "Instrument":
+                el = self.add_instrument(
+                    instrument_type=str(comp_type),
+                    ref_id=item.get("ref_id"),
+                    x=item.get("x"),
+                    y=item.get("y"),
+                )
+            else:
+                el = self.add_component(
+                    component_type=str(comp_type),
+                    ref_id=item.get("ref_id"),
+                    value=item.get("value"),
+                    model=item.get("model"),
+                    x=item.get("x"),
+                    y=item.get("y"),
+                    rotation=int(item.get("rotation", 0)),
+                    freq=item.get("freq"),
+                    phase=item.get("phase"),
+                )
+            added_elements.append(el.to_summary())
+
+        aligned_elements: list[dict[str, Any]] = []
+        for al in (aligns or []):
+            el = self.align_pin(
+                ref_id=str(al["ref_id"]),
+                pin=al["pin"],
+                target_x=int(al["target_x"]),
+                target_y=int(al["target_y"]),
+                rotation=al.get("rotation"),
+            )
+            aligned_elements.append(el.to_summary())
+
+        added_wires: list[dict[str, Any]] = []
+        for w in (wires or []):
+            wc = self.connect_pins(
+                from_ref=str(w["from_ref"]),
+                from_pin=w["from_pin"],
+                to_ref=str(w["to_ref"]),
+                to_pin=w["to_pin"],
+                color=int(w.get("color", 0)),
+                route=w.get("route", "auto"),
+                waypoints=w.get("waypoints"),
+            )
+            added_wires.append(wc.to_summary())
+
+        for inst_key, cfg_dict in (instrument_configs or {}).items():
+            self.configure_instrument(inst_key, cfg_dict)
+
+        for ow in (open_windows or []):
+            if isinstance(ow, str):
+                self.open_instrument_window(ow)
+            else:
+                self.open_instrument_window(
+                    instrument=str(ow["instrument"]),
+                    x=ow.get("x"),
+                    y=ow.get("y"),
+                    expanded=ow.get("expanded"),
+                    placement=ow.get("placement", "right"),
+                )
+
+        summary = self.to_summary()
+        summary["valid"] = bool(summary.get("validation", {}).get("valid", True))
+        summary["batch_added_elements"] = len(added_elements)
+        summary["batch_aligned"] = len(aligned_elements)
+        summary["batch_added_wires"] = len(added_wires)
+        return summary
+
+    def to_ewb_tree(self, models_catalog: Any | None = None) -> EWBBlock:
+        """Build a native EWB 5.12 Project_5_1 EWBBlock from the current session (auto-embedding `Circuit.Models`)."""
         self._recompute_nets()
         self.reroute_wires()
         tree = copy.deepcopy(self.template_tree)
         circ = tree.ensure_block("Circuit")
+
+        # Auto-resolve and embed real SPICE model parameter vectors into Circuit.Models for WEWB32.EXE
+        resolved_models: dict[tuple[str, int], list[float]] = {}
+        qual_overrides: dict[str, str] = {}
+        if models_catalog is not None:
+            for el in self.elements:
+                if el.element_kind == "Comp" and el.model_name and el.model_name.lower() != "ideal":
+                    rec = models_catalog.get_ewb_model_record(el.model_name, el.part_num)
+                    if rec is not None:
+                        qual_name, p_num, params = rec
+                        resolved_models[(qual_name, p_num)] = params
+                        qual_overrides[el.ref_id] = qual_name
 
         # Rebuild Elements block cleanly
         elems_blk = circ.ensure_block("Elements")
@@ -1151,7 +1306,10 @@ class CircuitSession:
 
         for idx, el in enumerate(self.elements):
             ref_to_idx[el.ref_id] = idx
-            elems_blk.children.append(_element_to_ewb_block(el))
+            blk = _element_to_ewb_block(el)
+            if el.ref_id in qual_overrides:
+                blk.set_field("ModelName", "R", qual_overrides[el.ref_id])
+            elems_blk.children.append(blk)
 
         # Rebuild Wires block cleanly
         wires_blk = circ.ensure_block("Wires")
@@ -1180,6 +1338,36 @@ class CircuitSession:
             )
             wires_blk.children.append(wblk)
 
+        # Emit Circuit.Models entries for any resolved real models (preserving any pre-existing ones)
+        if resolved_models:
+            models_blk = circ.get_block("Models")
+            if models_blk is None:
+                models_blk = EWBBlock("Models")
+                # Insert Models right after Wires
+                insert_at = len(circ.children)
+                for idx_c, ch in enumerate(circ.children):
+                    if isinstance(ch, EWBBlock) and ch.name == "Wires":
+                        insert_at = idx_c + 1
+                        break
+                circ.children.insert(insert_at, models_blk)
+            existing_keys = {
+                (str(mb.get_value("Name", "")), int(mb.get_value("PartNum", -1) or -1))
+                for mb in models_blk.blocks("Model")
+            }
+            for (qual_name, p_num), params in resolved_models.items():
+                if (qual_name, p_num) in existing_keys:
+                    continue
+                models_blk.children.append(
+                    EWBBlock(
+                        name="Model",
+                        children=[
+                            EWBField("Name", "R", qual_name, is_array=False),
+                            EWBField("PartNum", "i", p_num, is_array=False),
+                            EWBField("Params", "r", params, is_array=True),
+                        ],
+                    )
+                )
+
         # Persist floating instrument window positions/visibility (`InstPos`) when modified or present
         if self._inst_windows_dirty or circ.get_block("InstPos") is not None:
             write_inst_windows(tree, self.instrument_windows)
@@ -1191,10 +1379,11 @@ class CircuitSession:
         output_path: str | pathlib.Path,
         encryption_type: EncryptionType = 2,
         auto_center: bool = True,
+        models_catalog: Any | None = None,
     ) -> pathlib.Path:
         if auto_center:
             self.auto_center_to_viewport()
-        tree = self.to_ewb_tree()
+        tree = self.to_ewb_tree(models_catalog=models_catalog)
         body = tree.serialize(newline="\r\n")
         return encode_ewb_file(
             output_path,

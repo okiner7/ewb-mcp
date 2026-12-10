@@ -358,11 +358,16 @@ def render_preview(
             subprocess.run([magick, str(svg_tmp), str(out)], check=True)
             svg_tmp.unlink(missing_ok=True)
             return out
-        # Fallback: keep SVG so caller still gets a usable image file
-        raise RuntimeError(
-            f"PNG rasterization requires `rsvg-convert` or ImageMagick `magick`/`convert` "
-            f"(SVG written to {svg_tmp})."
-        )
+        try:
+            from ewb_mcp.svg_png import render_svg_to_png_pillow
+
+            render_svg_to_png_pillow(svg, out)
+            svg_tmp.unlink(missing_ok=True)
+            return out
+        except Exception as exc:
+            raise RuntimeError(
+                f"PNG rasterization requires Pillow, `rsvg-convert`, or ImageMagick (SVG written to {svg_tmp}): {exc}"
+            ) from exc
 
     out.write_text(svg, encoding="utf-8")
     return out

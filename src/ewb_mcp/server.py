@@ -9,11 +9,15 @@ Wine Virtual Desktop EWB GUI control + screenshots.
 from __future__ import annotations
 
 import argparse
+import base64
+import json
 import os
 import pathlib
 import sys
 import tempfile
 from typing import Any, Literal
+
+from mcp.types import ImageContent, TextContent
 
 try:
     from mcp.server.mcpserver import MCPServer as _MCPServer
@@ -85,6 +89,23 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
         name="ewb-mcp",
         instructions=SERVER_INSTRUCTIONS,
     )
+
+    def _maybe_attach_image(
+        payload: dict[str, Any],
+        image_path: pathlib.Path,
+        return_image: bool,
+    ) -> dict[str, Any] | list[TextContent | ImageContent]:
+        if not return_image or not image_path.exists():
+            return payload
+        ext = image_path.suffix.lower()
+        mime = "image/png" if ext == ".png" else ("image/svg+xml" if ext == ".svg" else None)
+        if not mime:
+            return payload
+        b64 = base64.b64encode(image_path.read_bytes()).decode("ascii")
+        return [
+            TextContent(type="text", text=json.dumps(payload)),
+            ImageContent(type="image", data=b64, mimeType=mime),
+        ]
 
     # ------------------------------------------------------------------
     # 0. AI Agent Guide (Tool, MCP Resources, and MCP Prompts)
@@ -586,8 +607,43 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
         return {"removed_wires": n}
 
     @mcp.tool()
+    def build_circuit(
+        elements: list[dict[str, Any]],
+        wires: list[dict[str, Any]] | None = None,
+        aligns: list[dict[str, Any]] | None = None,
+        session_id: str | None = None,
+        name: str = "untitled",
+        description: str = "",
+        display_options: dict[str, Any] | None = None,
+        instrument_configs: dict[str, dict[str, Any]] | None = None,
+        open_windows: list[str | dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Assemble an entire circuit in ONE call: creates a session (if session_id omitted), adds components/instruments, aligns pins, connects wires, configures display/instruments/windows, and returns full state + electrical & layout validation."""
+        if session_id:
+            sess = rt.sessions.get(session_id)
+        else:
+            disp = display_options or {}
+            sess = rt.sessions.create_session(
+                name=name,
+                description=description,
+                zoom=int(disp.get("zoom", 100)),
+                show_values=bool(disp.get("show_values", True)),
+                show_labels=bool(disp.get("show_labels", False)),
+                show_models=bool(disp.get("show_models", True)),
+            )
+            display_options = None
+        return sess.build_batch(
+            elements=elements,
+            aligns=aligns,
+            wires=wires,
+            display_options=display_options,
+            instrument_configs=instrument_configs,
+            open_windows=open_windows,
+        )
+
+    @mcp.tool()
     def validate_circuit(session_id: str) -> dict[str, Any]:
-        """Validate electrical integrity (missing ground, shorted sources, floating pins, invalid values)."""
+        """Validate electrical integrity (missing ground, shorted sources, floating pins, invalid values) AND schematic layout quality (rotation=1 vertical passive loops, duplicate CONN pins, overlapping bodies)."""
         issues = rt.sessions.get(session_id).validate()
         return {
             "valid": not any(i.severity == "error" for i in issues),
@@ -603,11 +659,12 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
         encryption_type: EncryptionType = 2,
         auto_center: bool = True,
     ) -> dict[str, Any]:
-        """Save the current session to a native EWB 5.12 `.ewb` file (EncryptionType 0=plain, 1=XOR, 2=PKWARE DCL)."""
+        """Save the current session to a native EWB 5.12 `.ewb` file (EncryptionType 0=plain, 1=XOR, 2=PKWARE DCL), auto-embedding resolved SPICE `Circuit.Models` from EWB512/MODELS/."""
         out = rt.sessions.get(session_id).save(
             pathlib.Path(output_path).expanduser(),
             encryption_type=encryption_type,
             auto_center=auto_center,
+            models_catalog=rt.models,
         )
         return {
             "path": str(out),
@@ -621,8 +678,9 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
         output_path: str | None = None,
         format: Literal["svg", "png"] = "svg",
         show_nets: bool = True,
-    ) -> dict[str, Any]:
-        """Render an instant schematic preview (SVG or PNG) of the current session without launching Wine."""
+        return_image: bool = False,
+    ) -> dict[str, Any] | list[TextContent | ImageContent]:
+        """Render an instant schematic preview (SVG or PNG, using Pillow fallback on Windows) without launching EWB. Set return_image=True to include inline MCP ImageContent."""
         sess = rt.sessions.get(session_id)
         target = (
             pathlib.Path(output_path).expanduser()
@@ -630,11 +688,12 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
             else rt.default_artifact(f"preview_{sess.name}_{sess.session_id}", format)
         )
         written = _render_preview(sess, target, show_nets=show_nets)
-        return {
+        payload = {
             "path": str(written),
             "format": written.suffix.lstrip("."),
             "size_bytes": written.stat().st_size,
         }
+        return _maybe_attach_image(payload, written, return_image)
 
     # ------------------------------------------------------------------
     # 3. SPICE Netlist & Simulation
@@ -774,7 +833,7 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
         if session_id:
             sess = rt.sessions.get(session_id)
             tmp_ewb = rt.default_artifact(f"live_{sess.name}_{sess.session_id}", "ewb")
-            return sess.save(tmp_ewb, encryption_type=2)
+            return sess.save(tmp_ewb, encryption_type=2, models_catalog=rt.models)
         return None
 
     @mcp.tool()
@@ -809,8 +868,9 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
         crop: CropMode = "circuit",
         padding: int = 20,
         border: int = 1,
-    ) -> dict[str, Any]:
-        """Capture a PNG screenshot of live EWB 5.12 (crop='circuit' strips UI & trims cleanly; 'instrument' crops ONLY the floating instrument dialog; 'canvas' or 'full' also supported)."""
+        return_image: bool = False,
+    ) -> dict[str, Any] | list[TextContent | ImageContent]:
+        """Capture a PNG screenshot of live EWB 5.12 (crop='circuit'|'instrument'|'canvas'|'full'). Pass return_image=True to also return inline MCP ImageContent."""
         target = (
             pathlib.Path(output_path).expanduser()
             if output_path
@@ -823,7 +883,8 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
             padding=padding,
             border=border,
         )
-        return {"path": str(written), "size_bytes": written.stat().st_size, "crop": crop}
+        payload = {"path": str(written), "size_bytes": written.stat().st_size, "crop": crop}
+        return _maybe_attach_image(payload, written, return_image)
 
     @mcp.tool()
     def screenshot_instrument(
@@ -839,8 +900,9 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
         padding: int = 6,
         border: int = 1,
         stop_after: bool = True,
-    ) -> dict[str, Any]:
-        """Open a circuit with a floating instrument window (e.g. 'oscilloscope', 'bode_plotter', 'multimeter', 'function_generator'), optionally run live EWB simulation (Ctrl+G), and capture a tightly cropped PNG of the instrument dialog (crop='instrument') or circuit+instrument together (crop='circuit')."""
+        return_image: bool = False,
+    ) -> dict[str, Any] | list[TextContent | ImageContent]:
+        """Open a circuit with a floating instrument window (e.g. 'oscilloscope', 'bode_plotter', 'multimeter', 'function_generator'), optionally run live EWB simulation, and capture a tightly cropped PNG (crop='instrument' or 'circuit'). Pass return_image=True for inline MCP ImageContent."""
         hint_xy: tuple[int, int] | None = None
         target_ewb: pathlib.Path | None = None
 
@@ -854,7 +916,7 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
                 if open_wins:
                     hint_xy = (int(open_wins[0].x), int(open_wins[0].y))
             tmp_ewb = rt.default_artifact(f"inst_{sess.name}_{sess.session_id}", "ewb")
-            target_ewb = sess.save(tmp_ewb, encryption_type=2)
+            target_ewb = sess.save(tmp_ewb, encryption_type=2, models_catalog=rt.models)
         elif circuit_path:
             target_ewb = pathlib.Path(circuit_path).expanduser()
 
@@ -881,7 +943,7 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
                 border=border,
                 instrument_hint_xy=hint_xy,
             )
-            return {
+            payload = {
                 "path": str(written),
                 "size_bytes": written.stat().st_size,
                 "crop": crop,
@@ -889,6 +951,7 @@ def create_server(cfg: WineConfig | None = None) -> tuple[_MCPServer, _Workbench
                 "simulation_toggled": sim_res,
                 "hint_xy": list(hint_xy) if hint_xy else None,
             }
+            return _maybe_attach_image(payload, written, return_image)
         finally:
             if stop_after:
                 rt.gui.stop_ewb()

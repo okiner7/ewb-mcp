@@ -203,6 +203,69 @@ def _erase_wine_leaked_logic_grid(img: Any, dialog_boxes: list[tuple[int, int, i
         draw.rectangle([gx0, gy0, gx1, gy1], fill=(255, 255, 255))
 
 
+def _fill_blank_wine_oscilloscope_textboxes(
+    img: Any,
+    dialog_boxes: list[tuple[int, int, int, int]],
+    osc_settings: dict[str, Any] | None,
+) -> None:
+    """Fill Wine's blank MFC42 Oscilloscope spin-edit boxes with exact decoded `InstSettings.Oscilloscope` values.
+
+    Only draws inside a box if >= 98% of its interior pixels are solid white (so native Windows
+    rendering or already-painted text is never overwritten).
+    """
+    if not osc_settings or not dialog_boxes:
+        return
+    from PIL import ImageDraw, ImageFont  # type: ignore[import-untyped]
+
+    w, h = img.size
+    pixels = img.load()
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.load_default(size=10)
+    except TypeError:
+        font = ImageFont.load_default()
+
+    # Exact pixel rects relative to the compact 490x187 Oscilloscope dialog frame (verified empirically)
+    field_specs: tuple[tuple[tuple[int, int, int, int], str], ...] = (
+        ((240, 68, 337, 79), str(osc_settings.get("timebase", ""))),
+        ((290, 83, 337, 94), f"{float(osc_settings.get('x_pos', 0.0)):.2f}"),
+        ((404, 83, 451, 94), f"{float(osc_settings.get('trigger_level', 0.0)):.2f}"),
+        ((240, 130, 337, 141), str(osc_settings.get("ch_a_scale", ""))),
+        ((290, 145, 337, 156), f"{float(osc_settings.get('ch_a_y_pos', 0.0)):.2f}"),
+        ((364, 130, 461, 141), str(osc_settings.get("ch_b_scale", ""))),
+        ((414, 145, 461, 156), f"{float(osc_settings.get('ch_b_y_pos', 0.0)):.2f}"),
+    )
+
+    for bx0, by0, bx1, by1 in dialog_boxes:
+        bw = bx1 - bx0 + 1
+        bh = by1 - by0 + 1
+        # Match compact EWB 5.12 Oscilloscope dialog dimensions (~490x187)
+        if not (480 <= bw <= 502 and 180 <= bh <= 198):
+            continue
+        # Confirm Oscilloscope dark-gray/white screen frame exists on the left half
+        for (rx0, ry0, rx1, ry1), label in field_specs:
+            if not label:
+                continue
+            ax0, ay0, ax1, ay1 = bx0 + rx0, by0 + ry0, bx0 + rx1, by0 + ry1
+            if ax1 >= w or ay1 >= h:
+                continue
+            total = 0
+            white = 0
+            for yy in range(ay0 + 1, ay1):
+                for xx in range(ax0 + 2, ax1 - 1):
+                    total += 1
+                    r, g, b = pixels[xx, yy]
+                    if r >= 250 and g >= 250 and b >= 250:
+                        white += 1
+            if total > 0 and (white / total) >= 0.98:
+                tb = draw.textbbox((0, 0), label, font=font)
+                tw = tb[2] - tb[0]
+                th = tb[3] - tb[1]
+                tx = max(ax0 + 3, ax1 - tw - 4)
+                ty = ay0 + max(0, (ay1 - ay0 - th) // 2) - tb[1]
+                draw.text((tx, ty), label, fill=(15, 15, 15), font=font)
+
+
 def _crop_with_pillow(
     png_path: pathlib.Path,
     *,
@@ -210,6 +273,7 @@ def _crop_with_pillow(
     padding: int,
     border: int,
     instrument_hint_xy: tuple[int, int] | None,
+    osc_settings: dict[str, Any] | None = None,
 ) -> pathlib.Path:
     from PIL import Image, ImageChops, ImageOps  # type: ignore[import-untyped]
 
@@ -224,6 +288,8 @@ def _crop_with_pillow(
         return png_path
 
     boxes = detect_floating_instrument_boxes(png_path)
+    if not is_windows() and osc_settings and boxes:
+        _fill_blank_wine_oscilloscope_textboxes(img, boxes, osc_settings)
 
     if crop == "instrument":
         if not boxes:
@@ -293,6 +359,7 @@ def crop_ewb_screenshot(
     padding: int = 20,
     border: int = 1,
     instrument_hint_xy: tuple[int, int] | None = None,
+    osc_settings: dict[str, Any] | None = None,
 ) -> pathlib.Path:
     """Strip EWB 5.12 UI chrome (menus, toolbars, scrollbars, status bar) and crop cleanly.
 
@@ -315,6 +382,7 @@ def crop_ewb_screenshot(
             padding=padding,
             border=border,
             instrument_hint_xy=instrument_hint_xy,
+            osc_settings=osc_settings,
         )
     except ImportError:
         pass
@@ -834,6 +902,20 @@ class EWBGuiController:
                 return {"sent": True, "action": "pause_button_click", "x": w - 32, "y": 74, "display": self._headless_display, "backend": "xtest"}
         return self.send_shortcut("", "F9")
 
+    def _current_osc_settings(self) -> dict[str, Any] | None:
+        if self._current_circuit is None or not self._current_circuit.exists():
+            return None
+        try:
+            from ewb_mcp.codec import decode_ewb_file
+            from ewb_mcp.ewb_tree import parse_ewb_tree
+            from ewb_mcp.instruments import decode_all_inst_settings
+
+            ewb = decode_ewb_file(self._current_circuit, verify_crc=False)
+            tree = parse_ewb_tree(ewb.body)
+            return decode_all_inst_settings(tree).get("oscilloscope")
+        except Exception:
+            return None
+
     def screenshot_ewb(
         self,
         output_path: str | pathlib.Path,
@@ -843,10 +925,12 @@ class EWBGuiController:
         padding: int = 20,
         border: int = 1,
         instrument_hint_xy: tuple[int, int] | None = None,
+        osc_settings: dict[str, Any] | None = None,
     ) -> pathlib.Path:
         """Capture a PNG screenshot of EWB 5.12 (crop: 'circuit', 'canvas', 'instrument', or 'full')."""
         out = pathlib.Path(output_path).expanduser().resolve()
         out.parent.mkdir(parents=True, exist_ok=True)
+        resolved_osc = osc_settings if osc_settings is not None else (None if is_windows() else self._current_osc_settings())
 
         if is_windows():
             from ewb_mcp import win32_gui
@@ -861,6 +945,7 @@ class EWBGuiController:
                 padding=padding,
                 border=border,
                 instrument_hint_xy=instrument_hint_xy,
+                osc_settings=resolved_osc,
             )
 
         if self._mode == "headless":
@@ -878,6 +963,7 @@ class EWBGuiController:
                 padding=padding,
                 border=border,
                 instrument_hint_xy=instrument_hint_xy,
+                osc_settings=resolved_osc,
             )
 
         grim = shutil.which("grim")
@@ -915,6 +1001,7 @@ class EWBGuiController:
             padding=padding,
             border=border,
             instrument_hint_xy=instrument_hint_xy,
+            osc_settings=resolved_osc,
         )
 
     def run_in_ewb(

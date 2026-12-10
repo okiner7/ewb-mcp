@@ -46,6 +46,7 @@ def test_mcp_server_tool_registration_and_full_workflow(tmp_path: pathlib.Path) 
             "list_example_circuits",
             "inspect_ewb_file",
             "create_session",
+            "build_circuit",
             "open_circuit",
             "list_sessions",
             "get_session_state",
@@ -305,7 +306,7 @@ def test_stdio_jsonrpc_handshake() -> None:
         send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         r2 = recv()
-        assert r2["id"] == 2 and len(r2["result"]["tools"]) >= 46
+        assert r2["id"] == 2 and len(r2["result"]["tools"]) >= 47
 
         send({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "doctor", "arguments": {}}})
         r3 = recv()

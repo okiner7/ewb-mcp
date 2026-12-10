@@ -36,15 +36,13 @@ SERVER_INSTRUCTIONS = """\
 Electronics Workbench 5.12 (EWB) MCP Server.
 
 Standard workflow:
-  1. create_session() or open_circuit(path)
-  2. add_component() / add_instrument() — returns exact EWB pin (x, y) coords
-  3. align_pin() / move_component() — snap pins onto straight X/Y rails
-  4. connect_pins(..., route=..., waypoints=...) — orthogonal obstacle-aware wiring
-  5. validate_circuit() -> render_preview() / simulate_*() / save_circuit()
-  6. Live EWB 5.12 (Windows native Win32 or Linux Wine): open_in_ewb(mode="headless") -> screenshot_ewb(crop="circuit") -> stop_ewb()
-  7. Floating instrument windows (Oscilloscope, Bode Plotter, Multimeter, FuncGen):
-     configure_oscilloscope / configure_bode_plotter / configure_multimeter / configure_funcgen ->
-     open_instrument_window() / arrange_instrument_windows() -> screenshot_instrument(crop="instrument"|"circuit")
+  - Fast 1-call build: build_circuit(name=..., elements=[...], aligns=[...], wires=[...], instrument_configs=..., open_windows=...)
+  - Or step-by-step: create_session() -> add_component() / add_instrument() -> align_pin() -> connect_pins() -> validate_circuit()
+  - Verify & save: render_preview() / simulate_*() / save_circuit() (auto-embeds real `Circuit.Models` for WEWB32.EXE!)
+  - Live EWB 5.12 (Windows native Win32 or Linux Wine): open_in_ewb(mode="headless") -> screenshot_ewb(crop="circuit", return_image=True?) -> stop_ewb()
+  - Floating instrument windows (Oscilloscope, Bode Plotter, Multimeter, FuncGen):
+    configure_oscilloscope / configure_bode_plotter / configure_multimeter / configure_funcgen ->
+    open_instrument_window() / arrange_instrument_windows() -> screenshot_instrument(crop="instrument"|"circuit", return_image=True?)
 
 Critical EWB 5.12 rules (read `get_usage_guide` or `ewb://guide/...` for details):
   - Coordinates are Cartesian: +X is RIGHT, +Y is UP (higher Y = higher on screen; ground belongs at lower Y).
@@ -80,22 +78,23 @@ _OVERVIEW_MD = """\
 - `list_example_circuits(query?)` — search built-in EWB 5.12 sample `.ewb` circuits.
 - `inspect_ewb_file(path)` — decode and inspect an `.ewb` file (header, CRC-32, elements, exact pin coordinates, wires) without opening a mutable session.
 
-## 2. Stateful Circuit Workbench
-1. `create_session(name, description?, zoom=100, show_values=True, show_labels=False, show_models=True)` or `open_circuit(path)`.
-2. `add_component(session_id, component_type, ref_id?, value?, model?, x?, y?, rotation=0, freq?, phase?)`
-   `add_instrument(session_id, instrument_type, ref_id?, x?, y?)`
-   Both return a summary containing exact EWB Cartesian `pins: [{index, name, x, y}]`.
-3. `align_pin(session_id, ref_id, pin, target_x, target_y, rotation?)` / `move_component(...)` — snap components into clean orthogonal alignment.
-4. `connect_pins(session_id, from_ref, from_pin, to_ref, to_pin, color=0, route="auto", waypoints?)` — wire pins by name or index.
-5. `set_value(...)`, `configure_instrument(...)`, `set_display_options(...)`, `disconnect_pins(...)`, `remove_element(...)`.
-6. `validate_circuit(session_id)` — check for missing ground, shorted sources, floating pins, or invalid values.
-7. `get_session_state(session_id)` — inspect full element list (with pin coordinates), wires, net names, and validation issues.
-8. `save_circuit(session_id, output_path, encryption_type=2, auto_center=True)` — write native EWB 5.12 `.ewb` (type 2 = PKWARE DCL, native EWB default).
-9. `close_session(session_id)` — discard when finished.
+## 2. Stateful Circuit Workbench (Fast 1-Call Batch or Step-by-Step)
+- **Fast 1-call assembly (recommended to save turns/tokens):**
+  `build_circuit(elements=[...], aligns=[...], wires=[...], name=..., display_options=..., instrument_configs=..., open_windows=...)`
+  Creates a session (if `session_id` omitted), places all elements/instruments, runs `align_pin`, connects wires, applies display/instrument settings, and returns the full session summary + electrical & layout validation in ONE call.
+- **Step-by-step assembly:**
+  1. `create_session(name, description?, zoom=100, show_values=True, show_labels=False, show_models=True)` or `open_circuit(path)`.
+  2. `add_component(...)` / `add_instrument(...)` — both return exact EWB Cartesian `pins: [{index, name, x, y}]`.
+  3. `align_pin(...)` / `move_component(...)` — snap components into clean orthogonal alignment.
+  4. `connect_pins(..., route="auto", waypoints?)` — wire pins by name or index.
+  5. `validate_circuit(session_id)` — checks BOTH electrical integrity (`MISSING_GROUND`, `SHORTED_VOLTAGE_SOURCE`, `FLOATING_PIN`) AND layout quality (`ROTATION_1_VERTICAL_PASSIVE`, `DUPLICATE_CONNECTOR_PIN`, `OVERLAPPING_ELEMENTS`).
+  6. `save_circuit(session_id, output_path, encryption_type=2, auto_center=True)` — writes native `.ewb` and auto-embeds resolved SPICE `Circuit.Models` (e.g. `2n:2N2222A`, `1n:1N4002`) so live `WEWB32.EXE` simulates the real device model.
+  7. `close_session(session_id)` — discard when finished.
 
-## 3. Preview vs. Live EWB 5.12
-- **Fast schematic check (no Wine):** `render_preview(session_id, output_path?, format="svg"|"png", show_nets=True)`. Instant and OS-agnostic.
-- **Authentic EWB 5.12 rendering:** `open_in_ewb(session_id=..., mode="headless")` -> `screenshot_ewb(output_path=..., crop="circuit")` -> `stop_ewb()`. Produces genuine WEWB32.EXE visuals with UI chrome stripped.
+## 3. Preview, Inline Images (`return_image=True`) & Live EWB 5.12
+- **Fast schematic check (no EWB GUI):** `render_preview(session_id, output_path?, format="svg"|"png", show_nets=True, return_image=False)`. PNG rendering works natively via `Pillow` even without `rsvg-convert` or ImageMagick.
+- **Inline MCP `ImageContent`:** pass `return_image=True` to `screenshot_ewb`, `screenshot_instrument`, or `render_preview` to receive the PNG directly inside the MCP tool result (default `False` to save tokens when only saving files).
+- **Authentic EWB 5.12 rendering:** `open_in_ewb(session_id=..., mode="headless")` -> `screenshot_ewb(output_path=..., crop="circuit")` -> `stop_ewb()`. On Linux Wine, blank Oscilloscope spin-edit boxes are automatically populated with exact decoded `InstSettings.Oscilloscope` values.
 
 ## 4. SPICE & Simulation
 - `export_spice(session_id)` / `import_spice(netlist)` — bidirectional SPICE3 `.cir` conversion.

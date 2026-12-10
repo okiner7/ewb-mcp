@@ -41,9 +41,16 @@ def _rasterize_if_png(svg: str, output_path: pathlib.Path) -> pathlib.Path:
         subprocess.run([magick, str(svg_tmp), str(output_path)], check=True)
         svg_tmp.unlink(missing_ok=True)
         return output_path
-    raise RuntimeError(
-        f"PNG export requires `rsvg-convert` or ImageMagick `magick` (SVG saved to {svg_tmp})."
-    )
+    try:
+        from ewb_mcp.svg_png import render_svg_to_png_pillow
+
+        render_svg_to_png_pillow(svg, output_path)
+        svg_tmp.unlink(missing_ok=True)
+        return output_path
+    except Exception as exc:
+        raise RuntimeError(
+            f"PNG export requires Pillow, `rsvg-convert`, or ImageMagick (SVG saved to {svg_tmp}): {exc}"
+        ) from exc
 
 
 def _fmt_freq(hz: float) -> str:

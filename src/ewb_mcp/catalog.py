@@ -1221,6 +1221,94 @@ class ModelsCatalog:
                 return entry
         return None
 
+    def get_ewb_model_record(
+        self,
+        name: str,
+        part_num: int | None = None,
+    ) -> tuple[str, int, list[float]] | None:
+        """Resolve a named model into native EWB 5.12 `(qualified_name, part_num, params)` for `Circuit.Models`.
+
+        Supports both native EWB `P "<Name>" <PartNum> <floats...>` library lines and `.MODEL` definitions
+        for BJTs (41 params), Diodes/Zeners (15 params), and JFETs (14 params).
+        """
+        clean = name.split(":", 1)[-1].strip()
+        if not clean or clean.lower() == "ideal":
+            return None
+
+        # 1. Check native EWB `P "<Name>" <PartNum> <floats...>` records across MODELS/*.LIB
+        if self.models_dir.exists():
+            p_re = re.compile(
+                rf'^P\s+"{re.escape(clean)}"\s+(\d+)\s+(.+)$',
+                re.IGNORECASE | re.MULTILINE,
+            )
+            for lib_path in sorted(self.models_dir.rglob("*.[lL][iI][bB]")):
+                try:
+                    raw = lib_path.read_text(encoding="latin-1", errors="replace")
+                except OSError:
+                    continue
+                m = p_re.search(raw)
+                if m:
+                    p_num = int(m.group(1))
+                    if part_num is not None and p_num != part_num:
+                        continue
+                    try:
+                        vals = [float(tok) for tok in m.group(2).split()]
+                    except ValueError:
+                        continue
+                    lib_stem = lib_path.stem.lower()
+                    qual = name if ":" in name else f"{lib_stem}:{clean}"
+                    return qual, p_num, vals
+
+        # 2. Fallback: parse SPICE `.MODEL` entry into exact EWB 5.12 parameter vector
+        entry = self.get_model(name)
+        if entry is None or entry.spice_kind != "MODEL":
+            return None
+
+        pairs = {
+            k.upper(): float(v)
+            for k, v in re.findall(r"([A-Za-z0-9_]+)\s*=\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)", entry.definition)
+        }
+        if "VAF" in pairs and "VA" not in pairs:
+            pairs["VA"] = pairs["VAF"]
+
+        lib_stem = pathlib.Path(entry.lib_file).stem.lower()
+        qual = name if ":" in name else f"{lib_stem}:{entry.name}"
+        dtype = entry.device_type.upper()
+
+        if dtype in ("NPN", "PNP"):
+            bjt_order: tuple[tuple[str, float], ...] = (
+                ("IS", 1e-16), ("BF", 100.0), ("BR", 1.0), ("RB", 0.0), ("RE", 0.0), ("RC", 0.0),
+                ("CJS", 0.0), ("CJE", 0.0), ("CJC", 0.0), ("VJE", 0.75), ("VJC", 0.75),
+                ("TF", 0.0), ("TR", 0.0), ("MJE", 0.33), ("MJC", 0.33), ("VA", 1e30),
+                ("ISE", 0.0), ("IKF", 1e30), ("NE", 1.5), ("NF", 1.0), ("NR", 1.0),
+                ("VAR", 1e30), ("IKR", 1e30), ("ISC", 0.0), ("NC", 2.0), ("IRB", 1e30),
+                ("RBM", 0.0), ("XTF", 0.0), ("VTF", 1e30), ("ITF", 0.0), ("PTF", 0.0),
+                ("XCJC", 1.0), ("VJS", 0.75), ("MJS", 0.0), ("XTB", 0.0), ("EG", 1.11),
+                ("XTI", 3.0), ("KF", 0.0), ("AF", 1.0), ("FC", 0.5), ("TNOM", 27.0),
+            )
+            p_num = part_num if part_num is not None else (5 if dtype == "NPN" else 11)
+            return qual, p_num, [pairs.get(k, dflt) for k, dflt in bjt_order]
+
+        if dtype == "D":
+            diode_order: tuple[tuple[str, float], ...] = (
+                ("IS", 1e-14), ("RS", 0.0), ("CJO", 0.0), ("VJ", 1.0), ("TT", 0.0),
+                ("M", 0.5), ("BV", 1e30), ("N", 1.0), ("EG", 1.11), ("XTI", 3.0),
+                ("KF", 0.0), ("AF", 1.0), ("FC", 0.5), ("IBV", 1e-3), ("TNOM", 27.0),
+            )
+            p_num = part_num if part_num is not None else (16 if "ZENER" in entry.category.upper() else 4)
+            return qual, p_num, [pairs.get(k, dflt) for k, dflt in diode_order]
+
+        if dtype in ("NJF", "PJF"):
+            jfet_order: tuple[tuple[str, float], ...] = (
+                ("VTO", -2.0), ("BETA", 1e-4), ("LAMBDA", 0.0), ("RD", 0.0), ("RS", 0.0),
+                ("IS", 1e-14), ("CGS", 0.0), ("CGD", 0.0), ("PB", 1.0), ("FC", 0.5),
+                ("KF", 0.0), ("AF", 1.0), ("B", 1.0), ("TNOM", 27.0),
+            )
+            p_num = part_num if part_num is not None else (22 if dtype == "NJF" else 23)
+            return qual, p_num, [pairs.get(k, dflt) for k, dflt in jfet_order]
+
+        return None
+
 
 def list_example_circuits(
     ewb_dir: str | pathlib.Path | None = None,
