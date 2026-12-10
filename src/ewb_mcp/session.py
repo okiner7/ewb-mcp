@@ -70,12 +70,13 @@ class ElementInstance:
                         return p
             return PinSpec(pin, str(pin), 0, 0)
         pin_s = str(pin).strip()
-        if pin_s.isdigit():
-            return self.resolve_pin(int(pin_s))
         if spec and spec.pins:
             for p in spec.pins:
                 if p.name.lower() == pin_s.lower():
                     return p
+        if pin_s.isdigit():
+            return self.resolve_pin(int(pin_s))
+        if spec and spec.pins:
             valid = ", ".join(f"{p.index}:{p.name}" for p in spec.pins)
             raise ValueError(f"Unknown pin {pin!r} on {self.ref_id} ({self.type_id}). Valid: {valid}")
         raise ValueError(f"Unknown pin {pin!r} on {self.ref_id} (no pin definitions)")
