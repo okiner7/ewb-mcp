@@ -9,12 +9,13 @@ description = "MCP server, native .ewb codec, and Wine Virtual Desktop launcher 
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
-dependencies = []
+dependencies = ["mcp>=1.9.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
 
 [project.scripts]
+ewb-mcp = "ewb_mcp.server:main"
 ewb-codec = "ewb_mcp.codec:main"
 ewb-launch = "ewb_mcp.wine_launcher:main"
 
