@@ -262,7 +262,8 @@ def _default_project_tree() -> EWBBlock:
         Auto i 1 
         AutoModed i 0 
         Reroute i 1 
-        ShowGrid i 1 
+        Still i 0 
+        AutoDelete i 1 
       }
     }
     Elements 
@@ -275,32 +276,50 @@ def _default_project_tree() -> EWBBlock:
     { 
       MultiMeter 
       { 
-        Mode i 1 
-        DC i 1 
+        Mode i 2 
+        InpType i 2 
+        Value r:4 1 1 0.01 1 
+        Scale i:4 1 3 0 2 
       }
       FuncGen 
       { 
-        Wave i 0 
-        Freq r 1000 
-        FreqUnit i 0 
-        Duty r 50 
-        Amp r 10 
-        AmpUnit i 2 
-        Offset r 0 
-        OffsetUnit i 2 
+        Mode i 1 
+        Wave r:4 1 50 10 0 
+        Symmetry i -1 
+        Units i:2 0 2 
       }
       Oscilloscope 
       { 
-        TimeBase r 0.001 
-        TimeUnit i 1 
-        ChAScale r 5 
-        ChBScale r 5 
+        Pos i:6 0 29 1 4 0 1 
+        Value i:6 17 0 3 17 0 3 
+        Size i 0 
       }
       Bode 
       { 
-        Mode i 0 
-        LogH i 1 
-        LogV i 1 
+        Data i:15 -1 -1 0 30 0 10 0 30 1 1 1 10 0 10 4 
+      }
+      WordGen 
+      { 
+        Pattern 
+        { 
+          Initial i 0 
+          Final i 999 
+        }
+        Data i:5 3 1 1 10 1 
+      }
+      TruthTable 
+      { 
+        BoolExpr A "" 
+        Mask i 0 
+      }
+      LogicAnalyzer 
+      { 
+        Values i:5 1 21 0 2 2 
+        ClockMode i 0 
+        Pattern A "xxxxxxxxxxxxxxxx" 
+        Pattern A "xxxxxxxxxxxxxxxx" 
+        Pattern A "xxxxxxxxxxxxxxxx" 
+        ClksPerDiv i 0 
       }
     }
   }

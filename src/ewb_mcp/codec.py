@@ -558,6 +558,7 @@ def encode_ewb_file(
 ) -> pathlib.Path:
     """Encode and write an .ewb file to disk."""
     out_path = pathlib.Path(path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(
         encode_ewb_bytes(body=body, header=header, encryption_type=encryption_type, compress=compress)
     )
